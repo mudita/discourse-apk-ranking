@@ -1,6 +1,31 @@
 # frozen_string_literal: true
 
 en:
+  reports:
+    mudita_waiting_first_reply:
+      title: "Mudita: waiting for a first reply"
+      description: "Member topics with no reply yet, oldest first, in the chosen dates."
+      labels: { topic: "Topic", category: "Category", hours: "Hours waiting" }
+    mudita_help_health:
+      title: "Mudita: Help"
+      description: "Help topics started in the chosen dates: how many got a reply, how many were solved, and Me too clicks."
+      labels: { topics: "Help topics", replied: "Got a reply", solved: "Solved", solved_percent: "Solved %", me_too: "Me too" }
+    mudita_issues_by_status:
+      title: "Mudita: Issues by status"
+      description: "Bugs and ideas in each status, with their votes."
+      labels: { status: "Status", topics: "Topics", votes: "Votes" }
+    mudita_devices:
+      title: "Mudita: devices"
+      description: "For each device: members following it, members who list it in My devices, and topics."
+      labels: { device: "Device", following: "Following", own: "In My devices", topics: "Topics" }
+    mudita_top_subjects:
+      title: "Mudita: what people talk about"
+      description: "The subject tags used most on topics started in the chosen dates."
+      labels: { tag: "Subject", topics: "Topics" }
+    mudita_apps:
+      title: "Mudita: Kompakt App Ranking"
+      description: "The app catalogue: apps, new apps in the chosen dates, ratings, open outdated-version reports, apps checked by Mudita and team picks."
+      labels: { apps: "Apps", new_apps: "New apps", reviews_rated: "Ratings", open_reports: "Open reports", checked: "Checked by Mudita", featured: "Team picks" }
   sideloaded_apps:
     errors:
       not_found: "Review not found"

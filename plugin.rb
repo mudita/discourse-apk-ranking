@@ -167,6 +167,15 @@ after_initialize do
     end
   end
 
+  # Forum 2.0: when the team sets a status on an idea or bug, tell the people who follow it: voters, and everyone
+  # watching or tracking the topic. Who may set a status is the Status tag group's permissions. The notices go out in a
+  # job, so a topic with many followers does not slow the status change, and an error there cannot undo it.
+  require_relative "app/jobs/regular/mudita_status_changed"
+  on(:topic_tags_changed) do |topic, old_tag_names:, new_tag_names:, user:|
+    added = (Array(new_tag_names) - Array(old_tag_names)) & MuditaReports::STATUS.keys
+    next if added.empty? || topic.archetype != Archetype.default
+    Jobs.enqueue(:mudita_status_changed, topic_id: topic.id, tag: added.last, actor_id: user&.id)
+  end
   add_to_serializer(:current_user, :apps_team) { ::DiscourseApkRanking.apps_team?(object) }
   # A hard-deleted topic takes its version history and its reports with it (review, 11 Dec 2026); neither table
   # has a foreign key. The migration of the same date removes the rows left behind earlier.
@@ -178,6 +187,18 @@ after_initialize do
   # the cache as well
   add_model_callback(CategoryModerationGroup, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
   add_model_callback(:category, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
+  # the theme's Display and Keyboard shortcuts choices, kept in hidden user fields, so they follow a member to another
+  # computer (Discourse does not send a member's own user fields to their browser)
+  add_to_serializer(:current_user, :mf_saved) do
+    names = ["Display", "Reading comfort", "Keyboard shortcuts"]
+    fields = UserField.where(name: names).pluck(:id, :name)
+    keys = fields.map { |id, _| "user_field_#{id}" }
+    values = keys.empty? ? {} : (User.custom_fields_for_ids([object.id], keys)[object.id] || {})
+    fields.to_h { |id, name| [name, values["user_field_#{id}"]] }.compact
+  end
+
+  require_relative "lib/mudita_reports"
+  MuditaReports.register
   require Rails.root.join("app/models/topic_list.rb").to_s
   TopicList.preloaded_custom_fields << "apk_author_is_developer"
   TopicList.preloaded_custom_fields << "apk_icon_url"
@@ -192,11 +213,52 @@ after_initialize do
   require_relative "app/models/apk_version"
   require_relative "app/models/apk_report"
   require_relative "app/controllers/apk_reviews_controller"
+  require_relative "app/controllers/helpful_contributions_controller"
   require_relative "app/serializers/apk_review_serializer"
   require_relative "app/jobs/scheduled/verify_apk_links"
 
   register_post_custom_field_type("apk_rating", :integer)
   register_post_custom_field_type("apk_audit_raw", :string)
+
+  # Forum 2.0: what a member does quietly stays theirs. Read time, days visited, topics viewed,
+  # posts read, last seen, profile views and who invited them are sent only to the member, staff and the Mudita
+  # team group. The theme hides them with CSS; this keeps them out of the page data too.
+  module ::DiscourseApkRanking::PrivateNumbers
+    def mudita_own_or_staff?
+      shown = object.is_a?(User) ? object : object.try(:user)
+      viewer = scope&.user
+      # the member, staff, and the Mudita team group, as the Guidelines say
+      !!viewer &&
+        (viewer.id == shown&.id || scope.is_staff? ||
+          viewer.groups.exists?(name: SiteSetting.sideloaded_apps_marks_group))
+    end
+  end
+
+  reloadable_patch do
+    UserSummarySerializer.include(::DiscourseApkRanking::PrivateNumbers)
+    UserSummarySerializer.prepend(
+      Module.new do
+        %i[topics_entered posts_read_count days_visited time_read recent_time_read].each do |field|
+          define_method(:"include_#{field}?") { super() && mudita_own_or_staff? }
+        end
+      end,
+    )
+    [UserCardSerializer, UserSerializer].each { |k| k.include(::DiscourseApkRanking::PrivateNumbers) }
+    UserCardSerializer.prepend(
+      Module.new do
+        %i[time_read recent_time_read last_seen_at].each do |field|
+          define_method(:"include_#{field}?") { (defined?(super) ? super() : true) && mudita_own_or_staff? }
+        end
+      end,
+    )
+    UserSerializer.prepend(
+      Module.new do
+        %i[profile_view_count invited_by].each do |field|
+          define_method(:"include_#{field}?") { (defined?(super) ? super() : true) && mudita_own_or_staff? }
+        end
+      end,
+    )
+  end
 
   # Hide plugin-owned marker blocks from the composer when a post is
   # loaded for editing. Server-side `on(:post_edited)` always re-applies
@@ -312,6 +374,8 @@ after_initialize do
     get "/sideloaded-apps/insights" => "apk_reviews#insights"
     post "/sideloaded-apps/reports/:id/resolve" => "apk_reviews#resolve_report"
     post "/sideloaded-apps/mark" => "apk_reviews#mark"
+    # Forum 2.0: Helpful contributions, the opt-in leaderboard
+    get "/helpful-contributions" => "helpful_contributions#show"
   end
 
   # ── Topic preload helpers ───────────────────────────

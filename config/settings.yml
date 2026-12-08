@@ -7,6 +7,13 @@ plugins:
     default: "sideloaded-apps-ranking"
     client: true
     description: "Slug of the category used for the Kompakt App Ranking (must match the category you create)"
+  helpful_contributions_enabled:
+    default: false
+    client: true
+    description: "Show Helpful contributions, the opt-in leaderboard of members who chose to take part (page /helpful-contributions, a switch in Settings, a sidebar link)."
+  helpful_contributions_group:
+    default: "leaderboard"
+    description: "Self-join group whose members appear on Helpful contributions. Members join and leave it with the switch in Settings."
   sideloaded_apps_marks_group:
     default: "MuditaTeam"
     client: true

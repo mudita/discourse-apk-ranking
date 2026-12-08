@@ -18,6 +18,7 @@ import ApkInkappsEditor from "../components/apk-inkapps-editor";
 import ApkMmdBadge from "../components/apk-mmd-badge";
 import ApkReviewDisplay from "../components/apk-review-display";
 import ApkStarRating from "../components/apk-star-rating";
+import HelpfulContributionsSwitch from "../components/helpful-contributions-switch";
 
 
 // Client-side cache: once a user rates a topic, remember it across
@@ -38,6 +39,9 @@ export function getComposerInfoPostMode(model) {
 }
 
 export default apiInitializer((api) => {
+  // Forum 2.0: the Helpful contributions switch in Settings, Account
+  api.renderInOutlet("user-preferences-account", HelpfulContributionsSwitch);
+
   const siteSettings = api.container.lookup("service:site-settings");
 
   if (!siteSettings.sideloaded_apps_ranking_enabled) {
