@@ -72,4 +72,22 @@ describe ApkReview do
       expect(review.reload.app_category).to eq("utilities")
     end
   end
+
+  describe ".community_stats_for" do
+    fab!(:topic)
+    fab!(:review) { Fabricate(:apk_review, topic: topic) }
+
+    it "skips a stored rating that is not a number instead of failing" do
+      PluginStore.set("sideloaded_ratings", "t#{topic.id}_u1", 4)
+      PluginStore.set("sideloaded_ratings", "t#{topic.id}_u2", "great")
+      reply = Fabricate(:post, topic: topic, post_number: 2)
+      PostCustomField.create!(post: reply, name: "apk_rating", value: "4.5")
+
+      stats = ApkReview.community_stats_for([topic.id])[topic.id]
+
+      expect(stats[:count]).to eq(1)
+      expect(stats[:plain_average]).to eq(4.0)
+      expect(ApkReview.global_average_rating).to eq(4.0)
+    end
+  end
 end

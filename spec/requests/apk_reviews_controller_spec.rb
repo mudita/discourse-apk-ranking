@@ -84,7 +84,7 @@ describe ApkReviewsController do
            }
 
       expect(response.status).to eq(422)
-      expect(response.parsed_body["error"]).to include("Community Apps Ranking category")
+      expect(response.parsed_body["error"]).to include("Kompakt App Ranking category")
     end
 
     it "allows topic author to create review" do
@@ -271,7 +271,27 @@ describe ApkReviewsController do
   end
 
   describe "#update" do
-    it "records the edit in the topic without bumping it" do
+    it "records an edit that leaves the version alone without bumping the topic" do
+      author = Fabricate(:user)
+      topic = Fabricate(:topic, category: sideloaded_category, user: author)
+      Fabricate(:post, topic: topic, user: author)
+      review = apk_review_for_topic(topic)
+      bumped_at = 3.days.ago.change(usec: 0)
+      topic.update_column(:bumped_at, bumped_at)
+
+      sign_in(author)
+
+      put "/sideloaded-apps/reviews/#{topic.id}.json",
+          params: { review: { app_description: "A rewritten description, long enough." } }
+
+      expect(response.status).to eq(200)
+      expect(review.reload.app_description).to include("rewritten")
+      expect(topic.reload.posts.last.raw).to include("Review updated by")
+      expect(topic.bumped_at).to eq_time(bumped_at)
+    end
+
+    # Forum 2.0: a new version tells followers, so it bumps the topic
+    it "bumps the topic when the version changes" do
       author = Fabricate(:user)
       topic = Fabricate(:topic, category: sideloaded_category, user: author)
       Fabricate(:post, topic: topic, user: author)
@@ -286,7 +306,7 @@ describe ApkReviewsController do
       expect(response.status).to eq(200)
       expect(review.reload.apk_version).to eq("1.2.4")
       expect(topic.reload.posts.last.raw).to include("Review updated by")
-      expect(topic.bumped_at).to eq_time(bumped_at)
+      expect(topic.bumped_at).to be > bumped_at
     end
 
     it "dates a version or checksum change but not a description edit" do
@@ -329,6 +349,217 @@ describe ApkReviewsController do
       expect(response.status).to eq(200)
       expect(response.parsed_body["success"]).to eq(true)
       expect(review.reload.last_access_date).to be > original_date
+    end
+  end
+
+  describe "outbound probe rate limits" do
+    before do
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download).and_return(double(error: "blocked", code: nil, content_type: nil, truncated: false))
+      RateLimiter.enable
+    end
+
+    after { RateLimiter.disable }
+
+    it "limits checksums per user" do
+      sign_in(Fabricate(:user))
+      5.times { post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" } }
+      post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
+
+      expect(response.status).to eq(429)
+      expect(response.parsed_body["error"]).to eq("Too many requests. Please try again later.")
+    end
+
+    it "limits checksums per IP across accounts" do
+      10.times do
+        sign_in(Fabricate(:user))
+        post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
+      end
+      sign_in(Fabricate(:user))
+      post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
+
+      expect(response.status).to eq(429)
+    end
+  end
+
+  describe "#compute_checksum" do
+    it "allows the app author" do
+      user = Fabricate(:user)
+      topic = Fabricate(:topic, category: sideloaded_category, user: user)
+      apk_review_for_topic(topic)
+      sign_in(user)
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download).and_return(double(error: "blocked", code: nil, content_type: nil, truncated: false))
+
+      post "/sideloaded-apps/compute-checksum.json", params: { topic_id: topic.id, url: "https://example.com/app.apk" }
+
+      expect(response.status).to eq(200)
+    end
+
+    it "allows a member checking a new submission that has no topic yet" do
+      sign_in(Fabricate(:user))
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download).and_return(double(error: "blocked", code: nil, content_type: nil, truncated: false))
+
+      post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
+
+      expect(response.status).to eq(200)
+    end
+
+    it "rejects people who do not own the app" do
+      topic = topic_in_sideloaded
+      apk_review_for_topic(topic)
+      sign_in(Fabricate(:user))
+
+      post "/sideloaded-apps/compute-checksum.json", params: { topic_id: topic.id, url: "https://example.com/app.apk" }
+
+      expect(response.status).to eq(403)
+    end
+  end
+
+  # Checked by Mudita and Featured are the Mudita team's marks, not every moderator's
+  describe "#mark" do
+    fab!(:team) { Fabricate(:group, name: "mudita-team") }
+
+    it "refuses a moderator who is not in the team group" do
+      sign_in(Fabricate(:moderator))
+      post "/sideloaded-apps/mark.json", params: { topic_id: topic_in_sideloaded.id, mark: "featured", value: "true" }
+      expect(response.status).to eq(403)
+    end
+
+    it "lets a member of the team group set a mark" do
+      apk_review_for_topic(topic_in_sideloaded)
+      member = Fabricate(:user)
+      team.add(member)
+      sign_in(member)
+      post "/sideloaded-apps/mark.json", params: { topic_id: topic_in_sideloaded.id, mark: "featured", value: "true" }
+      expect(response.status).to eq(200)
+      expect(TopicCustomField.exists?(topic_id: topic_in_sideloaded.id, name: "apk_featured")).to eq(true)
+    end
+
+    it "refuses a mark on a topic that is not an app" do
+      member = Fabricate(:user)
+      team.add(member)
+      sign_in(member)
+      post "/sideloaded-apps/mark.json", params: { topic_id: Fabricate(:topic).id, mark: "featured", value: "true" }
+      expect(response.status).to eq(404)
+    end
+  end
+
+  # the team queue lists only apps the viewer can see
+  describe "#queue" do
+    it "leaves out an app moved into a private category the moderator cannot see" do
+      SiteSetting.enable_category_group_moderation = true
+      mods = Fabricate(:group)
+      moderator = Fabricate(:user)
+      mods.add(moderator)
+      Fabricate(:category_moderation_group, category: sideloaded_category, group: mods)
+      visible = apk_review_for_topic(topic_in_sideloaded)
+      hidden_topic = Fabricate(:topic, category: sideloaded_category)
+      hidden = apk_review_for_topic(hidden_topic)
+      [visible, hidden].each { |r| r.update_columns(updated_at: 1.year.ago) }
+      hidden_topic.update!(category: Fabricate(:private_category, group: Fabricate(:group)))
+      sign_in(moderator)
+      get "/sideloaded-apps/queue.json"
+      expect(response.status).to eq(200)
+      ids = response.parsed_body["stale"].map { |a| a["topic_id"] }
+      expect(ids).to include(topic_in_sideloaded.id)
+      expect(ids).not_to include(hidden_topic.id)
+    end
+  end
+
+  # an edit of the download link clears Checked by Mudita; an author who cannot see the topic cannot edit it
+  describe "#update" do
+    before do
+      allow_any_instance_of(ApkReviewsController).to receive(:probe_url) { double("response", code: "200", "[]": "") }
+    end
+
+    it "clears Checked by Mudita when the author edits the download link" do
+      review = apk_review_for_topic(topic_in_sideloaded)
+      topic_in_sideloaded.custom_fields["apk_verified_by_mudita"] = "true"
+      topic_in_sideloaded.save_custom_fields
+      sign_in(topic_in_sideloaded.user)
+      put "/sideloaded-apps/reviews/#{topic_in_sideloaded.id}.json", params: { review: { apk_link: "https://example.com/other.apk" } }
+      expect(response.status).to eq(200)
+      expect(review.reload.apk_link).to eq("https://example.com/other.apk")
+      expect(TopicCustomField.exists?(topic_id: topic_in_sideloaded.id, name: "apk_verified_by_mudita")).to eq(false)
+    end
+
+    it "refuses an author who can no longer see the topic" do
+      review = apk_review_for_topic(topic_in_sideloaded)
+      private_cat = Fabricate(:private_category, group: Fabricate(:group))
+      topic_in_sideloaded.update!(category: private_cat)
+      sign_in(topic_in_sideloaded.user)
+      put "/sideloaded-apps/reviews/#{topic_in_sideloaded.id}.json", params: { review: { apk_version: "9.9.9" } }
+      expect(response.status).to eq(404)
+      expect(review.reload.apk_version).to eq("1.2.3")
+    end
+  end
+
+  # a release feeds the "Updated" label and bumps the topic
+  describe "#release" do
+    it "dates the version, bumps the topic and leaves a developer without a rating" do
+      author = Fabricate(:user)
+      topic = Fabricate(:topic, category: sideloaded_category, user: author)
+      Fabricate(:post, topic: topic, user: author)
+      review = apk_review_for_topic(topic)
+      topic.custom_fields["apk_author_is_developer"] = "true"
+      topic.save_custom_fields
+      review.update_column(:author_rating, nil)
+      bumped_at = 3.days.ago.change(usec: 0)
+      topic.update_column(:bumped_at, bumped_at)
+      sign_in(author)
+
+      freeze_time
+      post "/sideloaded-apps/release.json", params: { topic_id: topic.id, version: "2.0.0", changelog: "Faster start" }
+
+      expect(response.status).to eq(200)
+      review.reload
+      expect(review.apk_version).to eq("2.0.0")
+      expect(review.version_updated_at).to eq_time(Time.current)
+      expect(review.author_rating).to be_nil
+      expect(topic.reload.bumped_at).to eq_time(Time.current)
+      expect(topic.posts.last.raw).to include("Version 2.0.0 is out")
+      expect(ApkVersion.where(topic_id: topic.id).count).to eq(2)
+    end
+  end
+
+  # one ratings calculation, the same as the apps list
+  describe "#catalog" do
+    it "sends the same rating the apps list shows" do
+      topic = topic_in_sideloaded
+      Fabricate(:post, topic: topic, user: topic.user)
+      apk_review_for_topic(topic)
+      PluginStore.set("sideloaded_ratings", "t#{topic.id}_u#{Fabricate(:user).id}", 4)
+      PluginStore.set("sideloaded_ratings", "t#{topic.id}_u#{Fabricate(:user).id}", 5)
+
+      get "/sideloaded-apps/catalog.json"
+      app = response.parsed_body["apps"].find { |a| a["topic_id"] == topic.id }
+      stats = ApkReview.community_stats_for([topic.id])[topic.id]
+
+      expect(app["count"]).to eq(2)
+      expect(app["average"]).to eq(stats[:average])
+      expect(app["plain_average"]).to eq(4.5)
+    end
+  end
+
+  # private profile numbers stay with the member and staff
+  describe "private profile numbers" do
+    fab!(:owner) { Fabricate(:user) }
+
+    it "leaves read time and profile views out for another member" do
+      sign_in(Fabricate(:user))
+      get "/u/#{owner.username}.json"
+      expect(response.parsed_body["user"].keys).not_to include("time_read", "profile_view_count", "last_seen_at")
+      get "/u/#{owner.username}/summary.json"
+      # a summary Discourse does not serve at all (404) exposes nothing either
+      expect((response.parsed_body["user_summary"] || {}).keys).not_to include("time_read", "days_visited", "posts_read_count")
+    end
+
+    it "shows them to the member and to staff" do
+      sign_in(owner)
+      get "/u/#{owner.username}.json"
+      expect(response.parsed_body["user"].keys).to include("time_read", "profile_view_count")
+      sign_in(Fabricate(:admin))
+      get "/u/#{owner.username}/summary.json"
+      expect(response.parsed_body["user_summary"].keys).to include("time_read", "days_visited")
     end
   end
 end

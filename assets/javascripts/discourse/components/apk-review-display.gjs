@@ -6,8 +6,10 @@ import { action } from "@ember/object";
 import { getOwner } from "@ember/owner";
 import { cancel, debounce } from "@ember/runloop";
 import { service } from "@ember/service";
+import { htmlSafe } from "@ember/template";
 import PickFilesButton from "discourse/components/pick-files-button";
 import { ajax } from "discourse/lib/ajax";
+import { escapeExpression } from "discourse/lib/utilities";
 import UppyUpload from "discourse/lib/uppy/uppy-upload";
 import { eq } from "discourse/truth-helpers";
 import { i18n } from "discourse-i18n";
@@ -20,6 +22,7 @@ import ReportOutdatedModal from "./modal/report-outdated";
 
 export default class ApkReviewDisplay extends Component {
   @service modal;
+  @service siteSettings;
   @service appEvents;
   @service composer;
 
@@ -157,6 +160,43 @@ export default class ApkReviewDisplay extends Component {
     return i18n(`sideloaded_apps.categories.${this.review.app_category}`);
   }
 
+  // Forum 2.0: the developer's text keeps its paragraphs, and plain links become links.
+  _paragraphs(text) {
+    return (text || "")
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) =>
+        htmlSafe(
+          escapeExpression(line).replace(
+            /(https?:\/\/[^\s<)]+)/g,
+            (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer nofollow">${url.replace(/^https?:\/\//, "")}</a>`
+          )
+        )
+      );
+  }
+
+  get descriptionParagraphs() {
+    return this._paragraphs(this.review?.app_description);
+  }
+
+  get knownIssuesParagraphs() {
+    return this._paragraphs(this.review?.known_issues);
+  }
+
+  get sourceHost() {
+    try {
+      return new URL(this.review.apk_link).hostname.replace(/^www\./, "");
+    } catch {
+      return "";
+    }
+  }
+
+  get updatedOn() {
+    const d = this.review?.updated_at ? new Date(this.review.updated_at) : null;
+    return d && !isNaN(d) ? d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
+  }
+
   get hasScreenshots() {
     return this.review?.screenshot_urls?.length > 0;
   }
@@ -166,7 +206,7 @@ export default class ApkReviewDisplay extends Component {
     if (!date) {
       return null;
     }
-    return new Date(date).toLocaleDateString();
+    return new Date(date).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
   }
 
   get communityAvg() {
@@ -212,6 +252,67 @@ export default class ApkReviewDisplay extends Component {
       return true;
     }
     return this.args.currentUser.staff;
+  }
+
+  // ── Forum 2.0: version history and one-step release ──
+  @tracked _releaseOpen = false;
+  @tracked _releaseSaving = false;
+  @tracked _releaseError = null;
+  @tracked _relVersion = "";
+  @tracked _relChangelog = "";
+  @tracked _relLink = "";
+
+  get versions() {
+    return (this.review?.versions || []).map((v) => {
+      const d = v.released_at ? new Date(v.released_at) : null;
+      return {
+        ...v,
+        when: d && !isNaN(d) ? d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "",
+        changelogParagraphs: this._paragraphs(v.changelog),
+      };
+    });
+  }
+
+  @action toggleRelease() {
+    this._releaseOpen = !this._releaseOpen;
+    this._releaseError = null;
+    this._relLink = this.review?.apk_link || "";
+  }
+
+  @action setRel(field, event) {
+    this[field] = event.target.value;
+  }
+
+  @action async submitRelease(event) {
+    event?.preventDefault();
+    this._releaseSaving = true;
+    this._releaseError = null;
+    try {
+      const r = await ajax("/sideloaded-apps/release", {
+        type: "POST",
+        data: { topic_id: this.review.topic_id, version: this._relVersion, changelog: this._relChangelog, apk_link: this._relLink },
+      });
+      this._reviewOverride = r.review;
+      this._releaseOpen = false;
+      this._relVersion = "";
+      this._relChangelog = "";
+    } catch (e) {
+      this._releaseError = e?.jqXHR?.responseJSON?.errors?.join(" ") || e?.jqXHR?.responseJSON?.error || "Could not release this version.";
+    } finally {
+      this._releaseSaving = false;
+    }
+  }
+
+  // the marks are the Mudita team's: admins and the marks group, not every moderator
+  get canMark() {
+    const u = this.args.currentUser;
+    const group = this.siteSettings.sideloaded_apps_marks_group;
+    return !!u && (u.admin || (u.groups || []).some((g) => g.name === group));
+  }
+
+  @action async setMark(mark, value) {
+    await ajax("/sideloaded-apps/mark", { type: "POST", data: { topic_id: this.review.topic_id, mark, value } });
+    this._reviewOverride = { ...this.review, [mark === "verified" ? "verified_by_mudita" : "featured"]: value };
   }
 
   get canReportOutdated() {
@@ -648,6 +749,7 @@ export default class ApkReviewDisplay extends Component {
         const checksumResult = await ajax("/sideloaded-apps/compute-checksum", {
           type: "POST",
           data: {
+            topic_id: this.review.topic_id,
             url: newLink,
             user_checksum: newChecksum,
           },
@@ -1056,6 +1158,7 @@ export default class ApkReviewDisplay extends Component {
                   {{i18n "sideloaded_apps.download_checking"}}
                 {{else}}
                   {{i18n "sideloaded_apps.download_apk"}}
+                  {{#if this.review.apk_version}}v{{this.review.apk_version}}{{/if}}
                 {{/if}}
               </button>
               <ApkVerificationStatus
@@ -1064,6 +1167,10 @@ export default class ApkReviewDisplay extends Component {
               />
             </div>
 
+            <p class="sideloaded-review-display__source">
+              {{#if this.sourceHost}}From {{this.sourceHost}}{{/if}}{{#if this.updatedOn}} · updated {{this.updatedOn}}{{/if}}
+              · <a href="/t/kompakt-community-app-ranking-faq">How to install an app on the Kompakt</a>
+            </p>
             <div class="sideloaded-review-display__download-meta">
               {{#if this.review.apk_checksum}}
                 <div class="sideloaded-review-display__download-meta-item">
@@ -1077,12 +1184,6 @@ export default class ApkReviewDisplay extends Component {
               {{/if}}
             </div>
           </div>
-
-          {{#if this.review.app_description}}
-            <div class="sideloaded-review-display__description">
-              <p>{{this.review.app_description}}</p>
-            </div>
-          {{/if}}
 
           {{#if this.hasScreenshots}}
             <div class="sideloaded-review-display__screenshots">
@@ -1102,10 +1203,63 @@ export default class ApkReviewDisplay extends Component {
             </div>
           {{/if}}
 
+          {{#if this.review.app_description}}
+            <div class="sideloaded-review-display__description">
+              {{#each this.descriptionParagraphs as |para|}}<p>{{para}}</p>{{/each}}
+            </div>
+          {{/if}}
+
+          {{#if this.review.verified_by_mudita}}
+            <p class="sideloaded-review-display__verified">Checked by the Mudita team: it installs and runs on the Kompakt. Mudita still does not support third-party apps.</p>
+          {{/if}}
+          {{#if this.canMark}}
+            <div class="sideloaded-review-display__team">
+              <span>For the team</span>
+              {{#if this.review.verified_by_mudita}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" false)}}>Remove "Checked by Mudita"</button>
+              {{else}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" true)}}>Mark as checked by Mudita</button>
+              {{/if}}
+              {{#if this.review.featured}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" false)}}>Remove team pick</button>
+              {{else}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" true)}}>Mark as team pick</button>
+              {{/if}}
+            </div>
+          {{/if}}
+          <div class="sideloaded-review-display__versions">
+            <div class="sideloaded-review-display__versions-head">
+              <h4>What changed</h4>
+              {{#if this.canEdit}}
+                <button type="button" class="btn btn-default btn-small" {{on "click" this.toggleRelease}}>
+                  {{if this._releaseOpen "Cancel" "Release a new version"}}
+                </button>
+              {{/if}}
+            </div>
+            {{#if this._releaseOpen}}
+              <form class="sideloaded-review-display__release" {{on "submit" this.submitRelease}}>
+                <label>New version<input type="text" placeholder="for example 1.34" value={{this._relVersion}} {{on "input" (fn this.setRel "_relVersion")}} /></label>
+                <label>What changed<textarea rows="4" placeholder="One line per change" {{on "input" (fn this.setRel "_relChangelog")}}>{{this._relChangelog}}</textarea></label>
+                <label>Download link<input type="url" value={{this._relLink}} {{on "input" (fn this.setRel "_relLink")}} /></label>
+                {{#if this._releaseError}}<p class="sideloaded-review-display__release-error">{{this._releaseError}}</p>{{/if}}
+                <button type="submit" class="btn btn-primary" disabled={{this._releaseSaving}}>Release</button>
+                <p class="sideloaded-review-display__release-note">Followers of this app are told in one short reply. The old version stays in the history.</p>
+              </form>
+            {{/if}}
+            <ol class="sideloaded-review-display__version-list">
+              {{#each this.versions as |v|}}
+                <li class={{if v.current "--current"}}>
+                  <b>v{{v.version}}</b>{{#if v.when}} <span>· {{v.when}}</span>{{/if}}{{#if v.current}} <em>Current</em>{{/if}}
+                  {{#each v.changelogParagraphs as |para|}}<p>{{para}}</p>{{/each}}
+                </li>
+              {{/each}}
+            </ol>
+          </div>
+
           {{#if this.review.known_issues}}
             <div class="sideloaded-review-display__known-issues">
               <h4>{{i18n "sideloaded_apps.form.known_issues"}}</h4>
-              <p>{{this.review.known_issues}}</p>
+              {{#each this.knownIssuesParagraphs as |para|}}<p>{{para}}</p>{{/each}}
             </div>
           {{/if}}
         {{/if}}

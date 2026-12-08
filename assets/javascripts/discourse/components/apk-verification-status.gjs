@@ -45,7 +45,7 @@ export default class ApkVerificationStatus extends Component {
       case "danger":
         return "✗";
       default:
-        return "—";
+        return "?";
     }
   }
 
@@ -96,13 +96,13 @@ export default class ApkVerificationStatus extends Component {
       return i18n("sideloaded_apps.verification.never_checked");
     }
     const date = new Date(this.verification.last_checked_at);
-    const formatted = date.toLocaleString(undefined, {
+    // house date style: day, short month, year, then hours and minutes
+    const formatted = date.toLocaleString("en-GB", {
       year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
+      month: "short",
+      day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-      timeZoneName: "short",
     });
     return `${i18n("sideloaded_apps.verification.last_checked")}: ${formatted}`;
   }

@@ -90,6 +90,36 @@ register_editable_topic_custom_field(:apk_icon_url)
 register_editable_topic_custom_field(:apk_mmd_dedicated)
 
 after_initialize do
+  # Forum 2.0: who counts as the Community Apps team: staff, plus the groups that moderate the apps category
+  module ::DiscourseApkRanking
+    def self.apps_category
+      Category.find_by(slug: SiteSetting.sideloaded_apps_category_slug)
+    end
+
+    def self.apps_team?(user)
+      return false unless user
+      user.staff? || Guardian.new(user).is_category_group_moderator?(apps_category)
+    end
+
+    # Checked by Mudita and Featured are the Mudita team's marks: admins and the marks group only, not
+    # every staff account, because community moderators are staff in Discourse
+    def self.marks_allowed?(user)
+      return false unless user
+      user.admin? || user.groups.exists?(name: SiteSetting.sideloaded_apps_marks_group)
+    end
+
+    def self.apps_moderator_usernames
+      cat = apps_category
+      return [] unless cat
+      ids = CategoryModerationGroup.where(category_id: cat.id).pluck(:group_id)
+      ids << cat.reviewable_by_group_id if cat.respond_to?(:reviewable_by_group_id) && cat.reviewable_by_group_id
+      User.joins(:group_users).where(group_users: { group_id: ids.compact.uniq }).human_users.distinct.pluck(:username)
+    rescue StandardError
+      []
+    end
+  end
+
+  add_to_serializer(:current_user, :apps_team) { ::DiscourseApkRanking.apps_team?(object) }
   require Rails.root.join("app/models/topic_list.rb").to_s
   TopicList.preloaded_custom_fields << "apk_author_is_developer"
   TopicList.preloaded_custom_fields << "apk_icon_url"
@@ -101,6 +131,8 @@ after_initialize do
   require_relative "lib/link_probe"
   require_relative "app/models/apk_review"
   require_relative "app/models/apk_verification"
+  require_relative "app/models/apk_version"
+  require_relative "app/models/apk_report"
   require_relative "app/controllers/apk_reviews_controller"
   require_relative "app/serializers/apk_review_serializer"
   require_relative "app/jobs/scheduled/verify_apk_links"
@@ -216,6 +248,12 @@ after_initialize do
     post "/sideloaded-apps/verify-now" => "apk_reviews#verify_now"
     post "/sideloaded-apps/report-outdated" => "apk_reviews#report_outdated"
     get "/sideloaded-apps/top" => "apk_reviews#top"
+    get "/sideloaded-apps/catalog" => "apk_reviews#catalog"
+    post "/sideloaded-apps/release" => "apk_reviews#release"
+    get "/sideloaded-apps/queue" => "apk_reviews#queue"
+    get "/sideloaded-apps/insights" => "apk_reviews#insights"
+    post "/sideloaded-apps/reports/:id/resolve" => "apk_reviews#resolve_report"
+    post "/sideloaded-apps/mark" => "apk_reviews#mark"
   end
 
   # ── Topic preload helpers ───────────────────────────

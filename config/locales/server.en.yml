@@ -4,7 +4,7 @@ en:
   sideloaded_apps:
     errors:
       not_found: "Review not found"
-      not_in_category: "This topic is not in the Community Apps Ranking category"
+      not_in_category: "This topic is not in the Kompakt App Ranking category"
       inkapps_invalid_url: "Paste the app page link from inkapps.mudita.com, e.g. https://inkapps.mudita.com/apps/…"
     report_outdated:
       pm_title: "Outdated version report: %{app_name}"

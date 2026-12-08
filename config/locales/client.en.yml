@@ -1,15 +1,15 @@
 en:
   js:
     sideloaded_apps:
-      title: "Kompakt Community App Ranking"
+      title: "Kompakt App Ranking"
       subtitle: "Community-rated apps for Mudita Kompakt"
-      nav_label: "Community Apps"
+      nav_label: "Kompakt App Ranking"
       new_review: "New Review"
 
       banner:
-        title: "Kompakt Community App Ranking"
-        title_line1: "Kompakt Community"
-        title_line2: "App Ranking"
+        title: "Kompakt App Ranking"
+        title_line1: "Kompakt App"
+        title_line2: "Ranking"
         text: "Discover community-rated apps for your Kompakt. Share your experience and rate the best sideloaded apps!"
         cta: "Browse Apps"
 
@@ -27,10 +27,10 @@ en:
         app_name_placeholder: "e.g. Signal Messenger"
         app_category: "Application Category"
         app_category_placeholder: "Select a category..."
-        apk_link: "Link to APK"
+        apk_link: "Where to get it"
         apk_link_placeholder: "https://..."
-        apk_link_help: "Direct link to the APK file"
-        apk_version: "APK Version"
+        apk_link_help: "A direct APK file, or the app's page on F-Droid, Aurora or the Play Store, or the developer's site"
+        apk_version: "Version"
         apk_version_placeholder: "e.g. 6.45.2"
         checksum: "Checksum (optional)"
         checksum_label: "SHA-256 Checksum"
@@ -48,7 +48,7 @@ en:
         icon_url: "App icon URL (optional)"
         icon_url_placeholder: "https://..."
         icon_url_help: "Link to app icon image for display in topic list"
-        description: "App Description & Usability"
+        description: "Description and how it works"
         description_placeholder: "Describe the application and your experience using it on Mudita Kompakt..."
         known_issues: "Known Issues"
         known_issues_placeholder: "List any known issues or limitations when running on Kompakt..."
@@ -60,7 +60,7 @@ en:
           required: "This field is required"
           app_name_min: "Application name must be at least 2 characters"
           app_name_max: "Application name must be at most 100 characters"
-          title_too_short: "Application name is too short — the review title must be at least %{count} characters"
+          title_too_short: "The app name must be at least %{count} characters."
           apk_link_url: "Please enter a valid URL (http or https)"
           apk_version_required: "Version is required (e.g. 1.0.0)"
           apk_version_invalid: "Use a version number like 1.2.3, v1.4 or 6.45.2-beta"
@@ -70,9 +70,9 @@ en:
           category_required: "Please select a category"
 
       reply_rating:
-        title: "Your rating for the App"
-        your_rating: "Your rating for the App"
-        help: "Rating is optional, you can also just comment"
+        title: "Rate this app (optional)"
+        your_rating: "Your rating"
+        help: "Rating is optional. Leave it empty to just ask or comment."
         change_rating: "Click stars to change your rating"
         already_rated: "You have already rated this app"
 
@@ -83,10 +83,10 @@ en:
         productivity: "Productivity"
         utilities: "Utilities"
         tools: "Tools"
-        health: "Health & Fitness"
+        health: "Health and fitness"
         finance: "Finance"
         entertainment: "Logic Games"
-        music: "Music & Audio"
+        music: "Music and audio"
         navigation: "Navigation"
         weather: "Weather"
         news: "News"
@@ -122,7 +122,7 @@ en:
       reply_user_rating_prefix: "User rating:"
       reply_author_rating_prefix: "Author's rating:"
       reply_author_badge: "Author of this review"
-      download_apk: "Download APK"
+      download_apk: "Get the app"
       download_checking: "Checking..."
 
       edit_review:
@@ -154,7 +154,7 @@ en:
         checksum_mismatch: "The file's checksum does not match the checksum you provided. Please verify the link and checksum."
         verification_failed: "Could not verify the APK link. Please check the URL and try again."
         url_required: "URL is required"
-        invalid_scheme: "Invalid URL scheme — only HTTP and HTTPS are supported"
+        invalid_scheme: "Use a link that starts with http:// or https://."
         invalid_url: "Invalid URL format"
         http_error: "Server returned HTTP %{code}"
         unreachable: "Could not reach server: %{message}"
@@ -167,7 +167,7 @@ en:
         checking: "Loading preview..."
         valid: "Image loaded"
         invalid: "Could not load image. Make sure the URL points directly to a publicly accessible image (PNG, JPG, GIF, WebP, SVG)."
-        invalid_url: "Invalid URL — must start with http:// or https://"
+        invalid_url: "Use a link that starts with http:// or https://."
         cannot_submit_invalid: "The icon URL is not a valid image. Please fix or clear the field before submitting."
         still_checking: "Image preview is still loading. Please wait a moment and try again."
         preview_alt: "App icon preview"
@@ -183,7 +183,7 @@ en:
         editor_help: "Paste the app page from inkapps.mudita.com to show the InkApps icon in the ranking. Clear it to remove the icon."
         save: "Save"
         remove: "Remove"
-      mmd_badge: "MMD"
+      mmd_badge: "Made for Kompakt"
       mmd_badge_title: "Dedicated for Mudita Kompakt"
       report_outdated: "Report outdated version"
       report_outdated_sending: "Sending..."
@@ -198,7 +198,7 @@ en:
         title: "Top 5 Apps"
 
       errors:
-        not_in_category: "This topic is not in the Community Apps Ranking category"
+        not_in_category: "This topic is not in the Kompakt App Ranking category"
         already_exists: "A review already exists for this topic"
         not_found: "Review not found"
         unauthorized: "You are not authorized to perform this action"

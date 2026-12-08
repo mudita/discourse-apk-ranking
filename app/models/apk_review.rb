@@ -72,6 +72,12 @@ class ::ApkReview < ActiveRecord::Base
   # the PluginStore row wins (users who rated before the PluginStore existed
   # only have the reply field), so a reply is never counted twice. Topics
   # without an ApkReview (info posts) never get a rating.
+  # A stored rating that is not a whole number reads as no rating, so one bad
+  # row cannot make the query fail for the list, the app pages and the reports.
+  def self.safe_rating_sql(column)
+    "CASE WHEN TRIM(#{column}) ~ '^[0-9]{1,2}$' THEN TRIM(#{column})::integer END"
+  end
+
   def self.community_stats_sql
     <<~SQL
       SELECT deduped.topic_id,
@@ -83,13 +89,13 @@ class ::ApkReview < ActiveRecord::Base
         FROM (
           SELECT SUBSTRING(key FROM 't(\\d+)_u')::integer AS topic_id,
                  SUBSTRING(key FROM 't\\d+_u(\\d+)')::integer AS user_id,
-                 value::integer AS rating,
+                 #{safe_rating_sql("value")} AS rating,
                  0 AS source_priority
           FROM plugin_store_rows
           WHERE plugin_name = 'sideloaded_ratings'
           UNION ALL
           SELECT posts.topic_id, posts.user_id,
-                 post_custom_fields.value::integer AS rating,
+                 #{safe_rating_sql("post_custom_fields.value")} AS rating,
                  1 AS source_priority
           FROM post_custom_fields
           INNER JOIN posts ON posts.id = post_custom_fields.post_id

@@ -40,7 +40,7 @@ module ::Jobs
 
       if verification.link_type == "webpage"
         verification.consistency_status = "unknown"
-        verification.consistency_description = "Webpage link — checksum not applicable"
+        verification.consistency_description = "Webpage link: no checksum to compare"
         verification.last_computed_checksum = nil
       elsif availability[:status] == "available" && review.apk_checksum.present?
         consistency = check_consistency(review.apk_link, review.apk_checksum, max_size)
@@ -52,7 +52,7 @@ module ::Jobs
         verification.consistency_description = "No checksum available"
       else
         verification.consistency_status = "unknown"
-        verification.consistency_description = "Cannot verify — file is unavailable"
+        verification.consistency_description = "Cannot check: the file is unavailable"
       end
 
       verification.last_checked_at = Time.current
@@ -98,7 +98,7 @@ module ::Jobs
       if computed == original_checksum
         { status: "consistent", description: "Checksum matches (SHA-256: #{computed[0..11]}...)", checksum: computed }
       else
-        { status: "inconsistent", description: "Checksum mismatch — file may have been modified since submission", checksum: computed }
+        { status: "inconsistent", description: "Checksum differs: the file may have changed since it was shared", checksum: computed }
       end
     rescue => e
       { status: "inconsistent", description: "Verification error: #{e.message}", checksum: nil }
