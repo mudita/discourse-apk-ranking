@@ -721,7 +721,8 @@ describe ApkReviewsController do
     it "notices a moderation group added or removed at once" do
       SiteSetting.enable_category_group_moderation = true
       expect(::DiscourseApkRanking.apps_team?(moderator)).to eq(true)
-      CategoryModerationGroup.where(category_id: sideloaded_category.id).destroy_all
+      sideloaded_category.update!(moderating_group_ids: []) # the way core's category form removes them
+      expect(CategoryModerationGroup.where(category_id: sideloaded_category.id)).to be_empty
       expect(::DiscourseApkRanking.apps_team?(moderator)).to eq(false)
     end
 
@@ -916,6 +917,17 @@ describe ApkReviewsController do
       expect(history).to eq([["2.1", true], ["2.0", false]])
     end
 
+    it "still clears Checked by Mudita when the new version is only a letter v" do
+      mark_checked(topic)
+      sign_in(topic.user)
+      put "/sideloaded-apps/reviews/#{topic.id}.json", params: { review: { apk_version: "v", apk_checksum: "b" * 64 } }
+
+      expect(response.status).to eq(200)
+      expect(review.reload.apk_checksum).to eq("b" * 64)
+      expect(TopicCustomField.where(topic_id: topic.id, name: %w[apk_verified_by_mudita apk_verified_at])).to be_empty
+      expect(ApkVersion.where(topic_id: topic.id)).to be_empty
+    end
+
     it "adds no row for an edit that leaves the version alone" do
       sign_in(topic.user)
       put "/sideloaded-apps/reviews/#{topic.id}.json", params: { review: { app_description: "A rewritten description, long enough." } }
@@ -962,6 +974,24 @@ describe ApkReviewsController do
       expect(ApkVerification.find_by(topic_id: topic.id).consistency_status).to eq("inconsistent")
       expect(TopicCustomField.where(topic_id: topic.id, name: %w[apk_verified_by_mudita apk_verified_at])).to be_empty
       expect(UserHistory.where(custom_type: "apk_check_cleared", topic_id: topic.id).count).to eq(1)
+    end
+
+    it "keeps the mark when the stored checksum only differs in letter case" do
+      topic = topic_in_sideloaded
+      apk_review_for_topic(topic).update_column(:apk_checksum, Digest::SHA256.hexdigest("the file").upcase)
+      mark_checked(topic)
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:probe).and_return(
+        ::DiscourseApkRanking::LinkProbe::ProbeResult.new(ok: true, code: 200, link_type: "file", error: nil),
+      )
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download) do |_url, **_opts, &block|
+        block.call("the file")
+        ::DiscourseApkRanking::LinkProbe::DownloadResult.new(code: 200, bytes_read: 8, truncated: false, error: nil)
+      end
+
+      Jobs::VerifyApkLinks.new.execute({})
+
+      expect(ApkVerification.find_by(topic_id: topic.id).consistency_status).to eq("consistent")
+      expect(topic.reload.custom_fields["apk_verified_by_mudita"]).to eq("true")
     end
 
     it "keeps the mark when the file could not be downloaded" do

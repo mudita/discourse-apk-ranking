@@ -174,7 +174,10 @@ after_initialize do
     ApkVersion.where(topic_id: id).delete_all
     ApkReport.where(topic_id: id).delete_all
   end
+  # core removes a category's moderating groups without callbacks on the join rows, so a saved category clears
+  # the cache as well
   add_model_callback(CategoryModerationGroup, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
+  add_model_callback(:category, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
   require Rails.root.join("app/models/topic_list.rb").to_s
   TopicList.preloaded_custom_fields << "apk_author_is_developer"
   TopicList.preloaded_custom_fields << "apk_icon_url"

@@ -419,6 +419,7 @@ export default apiInitializer((api) => {
             const dialog = api.container.lookup("service:dialog");
             const msg =
               err.jqXHR?.responseJSON?.error ||
+              err.jqXHR?.responseJSON?.errors?.join(" ") ||
               i18n("sideloaded_apps.link_validation.verification_failed");
             dialog.alert(msg);
           }

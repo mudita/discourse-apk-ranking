@@ -298,7 +298,7 @@ class ::ApkReviewsController < ::ApplicationController
     attrs = attrs.except(:author_rating) if review.author_is_developer?
     # a version changed in the edit form goes into the history too, so the history and the download button
     # name the same current version (review, 11 Dec 2026); the first row is written before the review changes
-    new_version_number = attrs[:apk_version].present? && ApkVersion.plain(attrs[:apk_version]) != ApkVersion.plain(review.apk_version)
+    new_version_number = ApkVersion.plain(attrs[:apk_version]).present? && ApkVersion.plain(attrs[:apk_version]) != ApkVersion.plain(review.apk_version)
     ApkVersion.start_history_for(review) if new_version_number
 
     if review.update(attrs)
@@ -724,7 +724,7 @@ class ::ApkReviewsController < ::ApplicationController
     end
 
     computed = sha256.hexdigest
-    if computed == original_checksum
+    if computed == original_checksum.to_s.strip.downcase
       { status: "consistent", description: "Checksum matches (SHA-256: #{computed[0..11]}...)", checksum: computed }
     else
       { status: "inconsistent", description: "Checksum differs: the file may have changed", checksum: computed }

@@ -99,7 +99,7 @@ module ::Jobs
 
       computed = sha256.hexdigest
 
-      if computed == original_checksum
+      if computed == original_checksum.to_s.strip.downcase
         { status: "consistent", description: "Checksum matches (SHA-256: #{computed[0..11]}...)", checksum: computed }
       else
         { status: "inconsistent", description: "Checksum differs: the file may have changed since it was shared", checksum: computed }

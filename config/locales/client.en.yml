@@ -188,6 +188,7 @@ en:
       report_outdated: "Report outdated version"
       report_outdated_sending: "Sending..."
       report_outdated_success: "Report sent to review author and moderators."
+      report_outdated_saved: "Report saved. The team will see it in its queue."
       report_outdated_submit: "Send report"
       report_outdated_modal:
         intro: "Please describe why you believe this app version is outdated. Your message will be sent to the review author and moderators."
