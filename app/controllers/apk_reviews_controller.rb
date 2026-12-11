@@ -88,7 +88,8 @@ class ::ApkReviewsController < ::ApplicationController
     end
     link_changed = link != review.apk_link
     # one release is one change: version history, the review, the cleared check and the announcement are written
-    # together or not at all; a new download link drops the old checksum, which describes the old file
+    # together or not at all. A release is a new file even under the same link, so the old checksum never
+    # carries over and the last link check no longer says "consistent" (review, 11 Dec 2026)
     ActiveRecord::Base.transaction do
       if ApkVersion.where(topic_id: review.topic_id).none?
         ApkVersion.create!(topic_id: review.topic_id, user_id: review.user_id, version: review.apk_version.to_s.sub(/\A[vV]/, ""),
@@ -96,8 +97,11 @@ class ::ApkReviewsController < ::ApplicationController
       end
       ApkVersion.create!(topic_id: review.topic_id, user_id: current_user.id, version: version, changelog: changelog, apk_link: link, released_at: Time.current)
       cols = { apk_version: version, apk_link: link, updated_at: Time.current, version_updated_at: Time.current }
-      cols[:apk_checksum] = nil if link_changed && review.has_attribute?(:apk_checksum)
+      cols[:apk_checksum] = nil if review.has_attribute?(:apk_checksum)
       review.update_columns(cols)
+      ApkVerification.where(topic_id: review.topic_id).update_all(
+        consistency_status: "unknown", consistency_description: "No checksum available", last_computed_checksum: nil,
+      )
       # Forum 2.0: "Checked by Mudita" describes one version, so a new version clears it until the team checks again,
       # and the change is written to the staff action log
       clear_mudita_check(review.topic, "Version #{version}")
@@ -491,6 +495,8 @@ class ::ApkReviewsController < ::ApplicationController
       verification.last_computed_checksum = nil
     elsif verification.availability_status == "available" && review.apk_checksum.present?
       checksum_result = compute_checksum_for(review.apk_link, review.apk_checksum)
+      # another file under the same link is not the file the team checked
+      clear_mudita_check(review.topic, "The file under the download link changed") if ::DiscourseApkRanking.file_changed?(checksum_result)
       verification.consistency_status = checksum_result[:status]
       verification.consistency_description = checksum_result[:description]
       verification.last_computed_checksum = checksum_result[:checksum]
@@ -608,12 +614,7 @@ class ::ApkReviewsController < ::ApplicationController
   end
 
   def clear_mudita_check(topic, reason)
-    verified = topic.custom_fields.delete("apk_verified_by_mudita")
-    topic.custom_fields.delete("apk_verified_at")
-    topic.save_custom_fields
-    if verified == "true"
-      StaffActionLogger.new(current_user).log_custom("apk_check_cleared", topic_id: topic.id, details: "#{reason}: Checked by Mudita cleared until the team checks again")
-    end
+    ::DiscourseApkRanking.clear_mudita_check(topic, reason, current_user)
   end
 
   # One ratings calculation for every endpoint: the query the apps list shows and sorts by.
@@ -742,6 +743,8 @@ class ::ApkReviewsController < ::ApplicationController
       verification.last_computed_checksum = nil
     elsif verification.availability_status == "available" && review.apk_checksum.present?
       checksum_result = compute_checksum_for(review.apk_link, review.apk_checksum)
+      # another file under the same link is not the file the team checked
+      clear_mudita_check(review.topic, "The file under the download link changed") if ::DiscourseApkRanking.file_changed?(checksum_result)
       verification.consistency_status = checksum_result[:status]
       verification.consistency_description = checksum_result[:description]
       verification.last_computed_checksum = checksum_result[:checksum]

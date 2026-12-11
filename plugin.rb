@@ -108,6 +108,23 @@ after_initialize do
       user.admin? || user.groups.exists?(name: SiteSetting.sideloaded_apps_marks_group)
     end
 
+    # "Checked by Mudita" describes one file. It goes when the version, the checksum or the link changes, and
+    # when the link check finds another file under the same link (review, 11 Dec 2026). Removed from the cached
+    # fields too, so a later save cannot write it back; the change is written to the staff action log.
+    def self.clear_mudita_check(topic, reason, actor = Discourse.system_user)
+      return unless topic
+      verified = topic.custom_fields.delete("apk_verified_by_mudita")
+      topic.custom_fields.delete("apk_verified_at")
+      topic.save_custom_fields
+      return unless verified == "true"
+      StaffActionLogger.new(actor).log_custom("apk_check_cleared", topic_id: topic.id, details: "#{reason}: Checked by Mudita cleared until the team checks again")
+    end
+
+    # true when a link check downloaded the file and its checksum is not the stored one
+    def self.file_changed?(result)
+      result[:status] == "inconsistent" && result[:checksum].present?
+    end
+
     def self.apps_moderator_usernames
       cat = apps_category
       return [] unless cat

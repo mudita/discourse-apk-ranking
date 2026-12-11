@@ -608,6 +608,62 @@ describe ApkReviewsController do
     end
   end
 
+  describe "a release under the same download link" do
+    it "drops the old file's checksum and the old check result" do
+      topic = topic_in_sideloaded
+      Fabricate(:post, topic: topic, user: topic.user)
+      review = apk_review_for_topic(topic)
+      review.update_column(:apk_checksum, "a" * 64)
+      ApkVerification.create!(topic_id: topic.id, availability_status: "available", consistency_status: "consistent", last_computed_checksum: "a" * 64, last_checked_at: Time.current)
+      sign_in(topic.user)
+
+      post "/sideloaded-apps/release.json", params: { topic_id: topic.id, version: "2.0.0", changelog: "Faster start" }
+
+      expect(response.status).to eq(200)
+      expect(review.reload.apk_link).to eq("https://example.com/app.apk")
+      expect(review.apk_checksum).to be_nil
+      expect(ApkVerification.find_by(topic_id: topic.id)).to have_attributes(consistency_status: "unknown", last_computed_checksum: nil)
+    end
+  end
+
+  describe "a file swapped under the same link" do
+    it "clears Checked by Mudita when the link check finds another checksum" do
+      topic = topic_in_sideloaded
+      review = apk_review_for_topic(topic)
+      review.update_column(:apk_checksum, "a" * 64)
+      mark_checked(topic)
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:probe).and_return(
+        ::DiscourseApkRanking::LinkProbe::ProbeResult.new(ok: true, code: 200, link_type: "file", error: nil),
+      )
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download) do |_url, **_opts, &block|
+        block.call("another file")
+        ::DiscourseApkRanking::LinkProbe::DownloadResult.new(code: 200, bytes_read: 12, truncated: false, error: nil)
+      end
+
+      Jobs::VerifyApkLinks.new.execute({})
+
+      expect(ApkVerification.find_by(topic_id: topic.id).consistency_status).to eq("inconsistent")
+      expect(TopicCustomField.where(topic_id: topic.id, name: %w[apk_verified_by_mudita apk_verified_at])).to be_empty
+      expect(UserHistory.where(custom_type: "apk_check_cleared", topic_id: topic.id).count).to eq(1)
+    end
+
+    it "keeps the mark when the file could not be downloaded" do
+      topic = topic_in_sideloaded
+      apk_review_for_topic(topic).update_column(:apk_checksum, "a" * 64)
+      mark_checked(topic)
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:probe).and_return(
+        ::DiscourseApkRanking::LinkProbe::ProbeResult.new(ok: true, code: 200, link_type: "file", error: nil),
+      )
+      allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download).and_return(
+        ::DiscourseApkRanking::LinkProbe::DownloadResult.new(code: 503, bytes_read: 0, truncated: false, error: nil),
+      )
+
+      Jobs::VerifyApkLinks.new.execute({})
+
+      expect(topic.reload.custom_fields["apk_verified_by_mudita"]).to eq("true")
+    end
+  end
+
   # one ratings calculation, the same as the apps list
   describe "#catalog" do
     it "sends the same rating the apps list shows" do

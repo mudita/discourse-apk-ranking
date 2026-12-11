@@ -44,6 +44,10 @@ module ::Jobs
         verification.last_computed_checksum = nil
       elsif availability[:status] == "available" && review.apk_checksum.present?
         consistency = check_consistency(review.apk_link, review.apk_checksum, max_size)
+        # another file under the same link is not the file the team checked (review, 11 Dec 2026)
+        if ::DiscourseApkRanking.file_changed?(consistency)
+          ::DiscourseApkRanking.clear_mudita_check(review.topic, "The file under the download link changed")
+        end
         verification.consistency_status = consistency[:status]
         verification.consistency_description = consistency[:description]
         verification.last_computed_checksum = consistency[:checksum]
