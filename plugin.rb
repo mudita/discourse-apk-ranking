@@ -168,6 +168,12 @@ after_initialize do
   end
 
   add_to_serializer(:current_user, :apps_team) { ::DiscourseApkRanking.apps_team?(object) }
+  # A hard-deleted topic takes its version history and its reports with it (review, 11 Dec 2026); neither table
+  # has a foreign key. The migration of the same date removes the rows left behind earlier.
+  add_model_callback(:topic, :after_destroy) do
+    ApkVersion.where(topic_id: id).delete_all
+    ApkReport.where(topic_id: id).delete_all
+  end
   add_model_callback(CategoryModerationGroup, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
   require Rails.root.join("app/models/topic_list.rb").to_s
   TopicList.preloaded_custom_fields << "apk_author_is_developer"

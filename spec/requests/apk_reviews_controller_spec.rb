@@ -662,6 +662,26 @@ describe ApkReviewsController do
     end
   end
 
+  describe "a hard-deleted topic" do
+    it "takes its reports and its version history with it, and leaves other apps alone" do
+      gone = Fabricate(:topic, category: sideloaded_category)
+      kept = topic_in_sideloaded
+      [gone, kept].each do |topic|
+        apk_review_for_topic(topic)
+        ApkReport.create!(topic: topic, user: Fabricate(:user))
+        ApkVersion.create!(topic_id: topic.id, user_id: topic.user_id, version: "1.0", released_at: Time.current)
+      end
+
+      gone.trash!
+      expect(ApkReport.where(topic_id: gone.id).count).to eq(1) # a soft delete can be undone, the rows stay
+
+      gone.destroy!
+
+      expect(ApkReport.pluck(:topic_id)).to eq([kept.id])
+      expect(ApkVersion.pluck(:topic_id)).to eq([kept.id])
+    end
+  end
+
   describe "category moderators" do
     fab!(:mods) { Fabricate(:group) }
     fab!(:moderator) { Fabricate(:user, refresh_auto_groups: true) }
