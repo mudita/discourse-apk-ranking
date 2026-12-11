@@ -402,13 +402,14 @@ describe ApkReviewsController do
   describe "outbound probe rate limits" do
     before do
       allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download).and_return(double(error: "blocked", code: nil, content_type: nil, truncated: false))
+      sideloaded_category
       RateLimiter.enable
     end
 
     after { RateLimiter.disable }
 
     it "limits checksums per user" do
-      sign_in(Fabricate(:user))
+      sign_in(Fabricate(:user, refresh_auto_groups: true))
       5.times { post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" } }
       post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
 
@@ -418,10 +419,10 @@ describe ApkReviewsController do
 
     it "limits checksums per IP across accounts" do
       10.times do
-        sign_in(Fabricate(:user))
+        sign_in(Fabricate(:user, refresh_auto_groups: true))
         post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
       end
-      sign_in(Fabricate(:user))
+      sign_in(Fabricate(:user, refresh_auto_groups: true))
       post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
 
       expect(response.status).to eq(429)
@@ -442,12 +443,24 @@ describe ApkReviewsController do
     end
 
     it "allows a member checking a new submission that has no topic yet" do
-      sign_in(Fabricate(:user))
+      sideloaded_category
+      sign_in(Fabricate(:user, refresh_auto_groups: true))
       allow(::DiscourseApkRanking::LinkProbe).to receive(:stream_download).and_return(double(error: "blocked", code: nil, content_type: nil, truncated: false))
 
       post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
 
       expect(response.status).to eq(200)
+    end
+
+    it "rejects a new-submission check from someone who may not post an app" do
+      sideloaded_category.set_permissions(everyone: :readonly, staff: :full)
+      sideloaded_category.save!
+      sign_in(Fabricate(:user, refresh_auto_groups: true))
+      expect(::DiscourseApkRanking::LinkProbe).not_to receive(:stream_download)
+
+      post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
+
+      expect(response.status).to eq(403)
     end
 
     it "rejects people who do not own the app" do

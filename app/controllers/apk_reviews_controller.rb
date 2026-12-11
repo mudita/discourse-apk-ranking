@@ -655,10 +655,15 @@ class ::ApkReviewsController < ::ApplicationController
     Hash.new(NO_RATINGS).merge!(ApkReview.community_stats_for(topic_ids))
   end
 
-  # a new submission has no topic yet, so any logged-in member may check their own link (rate limited below);
-  # for an existing app only its author, the Community Apps team or staff may
+  # For an existing app only its author, the Kompakt App Ranking team or staff may. A new submission has no topic
+  # yet, so the form cannot name one: there the gate is whether this person may post an app at all, and the
+  # checksum limit below (5 per 10 minutes) bounds the downloads (review, 11 Dec 2026).
   def ensure_checksum_access
-    return if params[:topic_id].blank?
+    if params[:topic_id].blank?
+      category = ::DiscourseApkRanking.apps_category
+      return if category && guardian.can_create_topic_on_category?(category)
+      return render json: { error: "Only people who can post an app in Kompakt App Ranking can compute a checksum" }, status: :forbidden
+    end
     review = ApkReview.find_by(topic_id: params[:topic_id])
     unless review && (review.user_id == current_user.id || current_user.staff? || ::DiscourseApkRanking.apps_team?(current_user))
       render json: { error: "Only the app author, the Kompakt App Ranking team, or staff can compute a checksum" }, status: :forbidden
