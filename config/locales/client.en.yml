@@ -197,6 +197,31 @@ en:
       top_apps:
         title: "Top 5 Apps"
 
+      source:
+        from: "From %{host}"
+        updated: "updated %{date}"
+        install_help: "How to install an app on the Kompakt"
+      checked_note: "Checked by the Mudita team: it installs and runs on the Kompakt. Mudita still does not support third-party apps."
+      team:
+        label: "For the team"
+        remove_checked: "Remove \"Checked by Mudita\""
+        mark_checked: "Mark as checked by Mudita"
+        remove_pick: "Remove team pick"
+        mark_pick: "Mark as team pick"
+      versions:
+        title: "What changed"
+        cancel: "Cancel"
+        release_new: "Release a new version"
+        new_version: "New version"
+        new_version_placeholder: "for example 1.34"
+        changelog: "What changed"
+        changelog_placeholder: "One line per change"
+        download_link: "Download link"
+        release: "Release"
+        note: "Followers of this app are told in one short reply. The old version stays in the history."
+        current: "Current"
+        failed: "Could not release this version."
+
       errors:
         not_in_category: "This topic is not in the Kompakt App Ranking category"
         already_exists: "A review already exists for this topic"

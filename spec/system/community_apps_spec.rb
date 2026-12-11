@@ -235,6 +235,24 @@ describe "Community Apps", type: :system do
     expect(app.reload.custom_fields["apk_inkapps_url"]).to be_nil
   end
 
+  it "shows the version history and the team's buttons with their texts" do
+    app = app_topic("History App")
+    sign_in(Fabricate(:admin))
+
+    visit(app.relative_url)
+
+    expect(page).to have_css(".sideloaded-review-display__versions h4", text: "What changed")
+    expect(page).to have_css(".sideloaded-review-display__version-list li em", text: "Current")
+    expect(page).to have_css(".sideloaded-review-display__team", text: "For the team")
+    expect(page).to have_button("Mark as checked by Mudita")
+    expect(page).to have_button("Release a new version")
+    expect(page).to have_no_content("[en.")
+
+    click_button("Mark as checked by Mudita")
+    expect(page).to have_button("Remove \"Checked by Mudita\"")
+    expect(app.reload.custom_fields["apk_verified_by_mudita"]).to eq("true")
+  end
+
   it "labels recently updated apps until the label window passes" do
     SiteSetting.sideloaded_apps_updated_badge_days = 14
     fresh = app_topic("Fresh Release")

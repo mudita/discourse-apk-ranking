@@ -79,17 +79,17 @@ class ::ApkReviewsController < ::ApplicationController
   # developer's review stays without one.
   def release
     review = ApkReview.find_by(topic_id: params[:topic_id])
-    return render json: { error: "Review not found" }, status: 404 unless review && review.topic && guardian.can_see?(review.topic)
+    return render json: { error: I18n.t("sideloaded_apps.errors.not_found") }, status: 404 unless review && review.topic && guardian.can_see?(review.topic)
     unless current_user.id == review.user_id || current_user.staff?
-      return render json: { error: "Only the person who posted the app can release a version" }, status: 403
+      return render json: { error: I18n.t("sideloaded_apps.release.only_author") }, status: 403
     end
     version = params[:version].to_s.strip.sub(/\A[vV]/, "")
     changelog = params[:changelog].to_s.strip
     link = params[:apk_link].to_s.strip.presence || review.apk_link
-    return render json: { errors: ["Version is required"] }, status: 422 if version.blank?
-    return render json: { errors: ["Say what changed"] }, status: 422 if changelog.length < 3
+    return render json: { errors: [I18n.t("sideloaded_apps.release.version_required")] }, status: 422 if version.blank?
+    return render json: { errors: [I18n.t("sideloaded_apps.release.changelog_required")] }, status: 422 if changelog.length < 3
     unless ApkReview.download_link?(link)
-      return render json: { errors: ["Enter a full download link, starting with https:// or http://"] }, status: 422
+      return render json: { errors: [I18n.t("sideloaded_apps.release.link_invalid")] }, status: 422
     end
     link_changed = link != review.apk_link
     # one release is one change: version history, the review, the cleared check and the announcement are written
@@ -112,7 +112,7 @@ class ::ApkReviewsController < ::ApplicationController
       # watched words, link limits for new members, rate limits, closed or archived topics, slow mode, silenced
       # accounts. When core refuses it, nothing of the release is kept and the member reads core's reason
       # (review, 11 Dec 2026).
-      creator = PostCreator.new(current_user, topic_id: review.topic_id, raw: "**Version #{version} is out.**\n\n#{changelog}")
+      creator = PostCreator.new(current_user, topic_id: review.topic_id, raw: I18n.t("sideloaded_apps.release.announcement", version: version, changelog: changelog).strip)
       creator.create
       if creator.errors.present?
         post_errors = creator.errors.full_messages
@@ -684,11 +684,11 @@ class ::ApkReviewsController < ::ApplicationController
     if params[:topic_id].blank?
       category = ::DiscourseApkRanking.apps_category
       return if category && guardian.can_create_topic_on_category?(category)
-      return render json: { error: "Only people who can post an app in Kompakt App Ranking can compute a checksum" }, status: :forbidden
+      return render json: { error: I18n.t("sideloaded_apps.checksum.only_posters") }, status: :forbidden
     end
     review = ApkReview.find_by(topic_id: params[:topic_id])
     unless review && (review.user_id == current_user.id || current_user.staff? || ::DiscourseApkRanking.apps_team?(current_user))
-      render json: { error: "Only the app author, the Kompakt App Ranking team, or staff can compute a checksum" }, status: :forbidden
+      render json: { error: I18n.t("sideloaded_apps.checksum.only_app_people") }, status: :forbidden
     end
   end
 

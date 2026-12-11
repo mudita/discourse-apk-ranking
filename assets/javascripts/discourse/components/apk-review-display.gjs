@@ -298,7 +298,7 @@ export default class ApkReviewDisplay extends Component {
       this._relVersion = "";
       this._relChangelog = "";
     } catch (e) {
-      this._releaseError = e?.jqXHR?.responseJSON?.errors?.join(" ") || e?.jqXHR?.responseJSON?.error || "Could not release this version.";
+      this._releaseError = e?.jqXHR?.responseJSON?.errors?.join(" ") || e?.jqXHR?.responseJSON?.error || i18n("sideloaded_apps.versions.failed");
     } finally {
       this._releaseSaving = false;
     }
@@ -1175,8 +1175,8 @@ export default class ApkReviewDisplay extends Component {
             </div>
 
             <p class="sideloaded-review-display__source">
-              {{#if this.sourceHost}}From {{this.sourceHost}}{{/if}}{{#if this.updatedOn}} · updated {{this.updatedOn}}{{/if}}
-              · <a href="/t/kompakt-community-app-ranking-faq">How to install an app on the Kompakt</a>
+              {{#if this.sourceHost}}{{i18n "sideloaded_apps.source.from" host=this.sourceHost}}{{/if}}{{#if this.updatedOn}} · {{i18n "sideloaded_apps.source.updated" date=this.updatedOn}}{{/if}}
+              · <a href="/t/kompakt-community-app-ranking-faq">{{i18n "sideloaded_apps.source.install_help"}}</a>
             </p>
             <div class="sideloaded-review-display__download-meta">
               {{#if this.review.apk_checksum}}
@@ -1217,46 +1217,46 @@ export default class ApkReviewDisplay extends Component {
           {{/if}}
 
           {{#if this.review.verified_by_mudita}}
-            <p class="sideloaded-review-display__verified">Checked by the Mudita team: it installs and runs on the Kompakt. Mudita still does not support third-party apps.</p>
+            <p class="sideloaded-review-display__verified">{{i18n "sideloaded_apps.checked_note"}}</p>
           {{/if}}
           {{#if this.canMark}}
             <div class="sideloaded-review-display__team">
-              <span>For the team</span>
+              <span>{{i18n "sideloaded_apps.team.label"}}</span>
               {{#if this.review.verified_by_mudita}}
-                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" false)}}>Remove "Checked by Mudita"</button>
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" false)}}>{{i18n "sideloaded_apps.team.remove_checked"}}</button>
               {{else}}
-                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" true)}}>Mark as checked by Mudita</button>
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" true)}}>{{i18n "sideloaded_apps.team.mark_checked"}}</button>
               {{/if}}
               {{#if this.review.featured}}
-                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" false)}}>Remove team pick</button>
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" false)}}>{{i18n "sideloaded_apps.team.remove_pick"}}</button>
               {{else}}
-                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" true)}}>Mark as team pick</button>
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" true)}}>{{i18n "sideloaded_apps.team.mark_pick"}}</button>
               {{/if}}
             </div>
           {{/if}}
           <div class="sideloaded-review-display__versions">
             <div class="sideloaded-review-display__versions-head">
-              <h4>What changed</h4>
+              <h4>{{i18n "sideloaded_apps.versions.title"}}</h4>
               {{#if this.canEdit}}
                 <button type="button" class="btn btn-default btn-small" {{on "click" this.toggleRelease}}>
-                  {{if this._releaseOpen "Cancel" "Release a new version"}}
+                  {{if this._releaseOpen (i18n "sideloaded_apps.versions.cancel") (i18n "sideloaded_apps.versions.release_new")}}
                 </button>
               {{/if}}
             </div>
             {{#if this._releaseOpen}}
               <form class="sideloaded-review-display__release" {{on "submit" this.submitRelease}}>
-                <label>New version<input type="text" placeholder="for example 1.34" value={{this._relVersion}} {{on "input" (fn this.setRel "_relVersion")}} /></label>
-                <label>What changed<textarea rows="4" placeholder="One line per change" {{on "input" (fn this.setRel "_relChangelog")}}>{{this._relChangelog}}</textarea></label>
-                <label>Download link<input type="url" value={{this._relLink}} {{on "input" (fn this.setRel "_relLink")}} /></label>
+                <label>{{i18n "sideloaded_apps.versions.new_version"}}<input type="text" placeholder={{i18n "sideloaded_apps.versions.new_version_placeholder"}} value={{this._relVersion}} {{on "input" (fn this.setRel "_relVersion")}} /></label>
+                <label>{{i18n "sideloaded_apps.versions.changelog"}}<textarea rows="4" placeholder={{i18n "sideloaded_apps.versions.changelog_placeholder"}} {{on "input" (fn this.setRel "_relChangelog")}}>{{this._relChangelog}}</textarea></label>
+                <label>{{i18n "sideloaded_apps.versions.download_link"}}<input type="url" value={{this._relLink}} {{on "input" (fn this.setRel "_relLink")}} /></label>
                 {{#if this._releaseError}}<p class="sideloaded-review-display__release-error">{{this._releaseError}}</p>{{/if}}
-                <button type="submit" class="btn btn-primary" disabled={{this._releaseSaving}}>Release</button>
-                <p class="sideloaded-review-display__release-note">Followers of this app are told in one short reply. The old version stays in the history.</p>
+                <button type="submit" class="btn btn-primary" disabled={{this._releaseSaving}}>{{i18n "sideloaded_apps.versions.release"}}</button>
+                <p class="sideloaded-review-display__release-note">{{i18n "sideloaded_apps.versions.note"}}</p>
               </form>
             {{/if}}
             <ol class="sideloaded-review-display__version-list">
               {{#each this.versions as |v|}}
                 <li class={{if v.current "--current"}}>
-                  <b>v{{v.version}}</b>{{#if v.when}} <span>· {{v.when}}</span>{{/if}}{{#if v.current}} <em>Current</em>{{/if}}
+                  <b>v{{v.version}}</b>{{#if v.when}} <span>· {{v.when}}</span>{{/if}}{{#if v.current}} <em>{{i18n "sideloaded_apps.versions.current"}}</em>{{/if}}
                   {{#each v.changelogParagraphs as |para|}}<p>{{para}}</p>{{/each}}
                 </li>
               {{/each}}

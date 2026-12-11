@@ -568,7 +568,9 @@ export default apiInitializer((api) => {
           ({{@topic.apk_community_count}})
         </span>
       {{else if @topic.apk_app_category}}
-        <span class="sideloaded-no-rating">No ratings yet</span>
+        <span class="sideloaded-no-rating">{{i18n
+            "sideloaded_apps.rating.no_ratings"
+          }}</span>
       {{else}}
         {{! a plain topic cannot be rated: a dash, not "No ratings yet" }}
         <span aria-hidden="true" class="sideloaded-no-rating">-</span>
