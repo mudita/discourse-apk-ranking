@@ -39,12 +39,16 @@ class ::ApkReviewSerializer < ::ApplicationSerializer
   # Forum 2.0: newest first, at most ten. Before the first release the current version stands alone.
   def versions
     rows = ApkVersion.where(topic_id: object.topic_id).newest_first.limit(10).to_a
-    if rows.empty?
-      return [{ version: object.apk_version.to_s.sub(/\A[vV]/, ""), changelog: nil, released_at: object.updated_at, current: true }]
+    current = ApkVersion.plain(object.apk_version)
+    list = rows.map { |v| { version: ApkVersion.plain(v.version), changelog: v.changelog, released_at: v.released_at, current: false } }
+    # "Current" is the version the review carries (the one on the download button), not simply the newest row.
+    # A version set before edits were recorded has no row of its own, so it stands on top (review, 11 Dec 2026).
+    if list.empty? || list.first[:version] != current
+      list.unshift(version: current, changelog: nil, released_at: object.version_updated_at || object.updated_at, current: true)
+    else
+      list.first[:current] = true
     end
-    rows.each_with_index.map do |v, i|
-      { version: v.version.to_s.sub(/\A[vV]/, ""), changelog: v.changelog, released_at: v.released_at, current: i.zero? }
-    end
+    list.first(10)
   end
 
   def verified_by_mudita

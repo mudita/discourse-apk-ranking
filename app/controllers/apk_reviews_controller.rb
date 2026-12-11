@@ -91,10 +91,7 @@ class ::ApkReviewsController < ::ApplicationController
     # together or not at all. A release is a new file even under the same link, so the old checksum never
     # carries over and the last link check no longer says "consistent" (review, 11 Dec 2026)
     ActiveRecord::Base.transaction do
-      if ApkVersion.where(topic_id: review.topic_id).none?
-        ApkVersion.create!(topic_id: review.topic_id, user_id: review.user_id, version: review.apk_version.to_s.sub(/\A[vV]/, ""),
-                           apk_link: review.apk_link, apk_checksum: review.apk_checksum, released_at: review.updated_at || review.created_at)
-      end
+      ApkVersion.start_history_for(review)
       ApkVersion.create!(topic_id: review.topic_id, user_id: current_user.id, version: version, changelog: changelog, apk_link: link, released_at: Time.current)
       cols = { apk_version: version, apk_link: link, updated_at: Time.current, version_updated_at: Time.current }
       cols[:apk_checksum] = nil if review.has_attribute?(:apk_checksum)
@@ -275,8 +272,16 @@ class ::ApkReviewsController < ::ApplicationController
 
     attrs = review_params
     attrs = attrs.except(:author_rating) if review.author_is_developer?
+    # a version changed in the edit form goes into the history too, so the history and the download button
+    # name the same current version (review, 11 Dec 2026); the first row is written before the review changes
+    new_version_number = attrs[:apk_version].present? && ApkVersion.plain(attrs[:apk_version]) != ApkVersion.plain(review.apk_version)
+    ApkVersion.start_history_for(review) if new_version_number
 
     if review.update(attrs)
+      if new_version_number
+        ApkVersion.create!(topic_id: review.topic_id, user_id: current_user.id, version: ApkVersion.plain(review.apk_version),
+                           apk_link: review.apk_link, apk_checksum: review.apk_checksum, released_at: Time.current)
+      end
       # a new version or file: dated for the "Updated" label, and it bumps the topic so followers see it. Any other
       # edit does not bump the topic.
       new_version = review.saved_change_to_apk_version? || review.saved_change_to_apk_checksum?

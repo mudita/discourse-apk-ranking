@@ -608,6 +608,43 @@ describe ApkReviewsController do
     end
   end
 
+  describe "version history" do
+    let(:topic) { topic_in_sideloaded }
+    let!(:review) do
+      Fabricate(:post, topic: topic, user: topic.user)
+      apk_review_for_topic(topic)
+    end
+
+    def history
+      get "/sideloaded-apps/reviews/#{topic.id}.json"
+      response.parsed_body["review"]["versions"].map { |v| [v["version"], v["current"]] }
+    end
+
+    it "marks the version of an edit after a release as current" do
+      sign_in(topic.user)
+      post "/sideloaded-apps/release.json", params: { topic_id: topic.id, version: "2.0", changelog: "Faster start" }
+      put "/sideloaded-apps/reviews/#{topic.id}.json", params: { review: { apk_version: "2.1" } }
+
+      expect(response.parsed_body["review"]["apk_version"]).to eq("2.1")
+      expect(history).to eq([["2.1", true], ["2.0", false], ["1.2.3", false]])
+    end
+
+    it "puts the review's version on top when the history has no row for it" do
+      ApkVersion.create!(topic_id: topic.id, user_id: topic.user_id, version: "2.0", released_at: 1.day.ago)
+      review.update_column(:apk_version, "2.1")
+
+      expect(history).to eq([["2.1", true], ["2.0", false]])
+    end
+
+    it "adds no row for an edit that leaves the version alone" do
+      sign_in(topic.user)
+      put "/sideloaded-apps/reviews/#{topic.id}.json", params: { review: { app_description: "A rewritten description, long enough." } }
+
+      expect(ApkVersion.where(topic_id: topic.id)).to be_empty
+      expect(history).to eq([["1.2.3", true]])
+    end
+  end
+
   describe "a release under the same download link" do
     it "drops the old file's checksum and the old check result" do
       topic = topic_in_sideloaded
