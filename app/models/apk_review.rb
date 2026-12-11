@@ -14,15 +14,27 @@ class ::ApkReview < ActiveRecord::Base
   validates :user_id, presence: true
   validates :app_name, presence: true, length: { maximum: 255 }
   validates :app_category, presence: true, length: { maximum: 100 }
-  validates :apk_link,
-            presence: true,
-            format: {
-              with: URI::DEFAULT_PARSER.make_regexp(%w[http https]),
-            }
+  validates :apk_link, presence: true
+  validate :apk_link_is_a_link, if: -> { new_record? || will_save_change_to_apk_link? }
   validates :apk_version, presence: true, length: { maximum: 50 }
   validates :author_rating, inclusion: { in: 1..5 }, unless: :author_is_developer?
   validates :author_rating, absence: true, if: :author_is_developer?
   validates :app_description, presence: true
+
+  # The whole value must be one http(s) address. The earlier pattern was not anchored, so text with an address
+  # somewhere in it passed, and so did javascript: forms (review, 11 Dec 2026).
+  def self.download_link?(value)
+    link = value.to_s
+    return false if link.blank? || link.match?(/\s/)
+    uri = Addressable::URI.parse(link)
+    %w[http https].include?(uri.scheme.to_s.downcase) && uri.host.present?
+  rescue Addressable::URI::InvalidURIError
+    false
+  end
+
+  def apk_link_is_a_link
+    errors.add(:apk_link, :invalid) if apk_link.present? && !self.class.download_link?(apk_link)
+  end
 
   INKAPPS_APP_URL = %r{\Ahttps://inkapps\.mudita\.com/apps/[0-9a-f-]{36}/?\z}
 
@@ -72,6 +84,12 @@ class ::ApkReview < ActiveRecord::Base
   # the PluginStore row wins (users who rated before the PluginStore existed
   # only have the reply field), so a reply is never counted twice. Topics
   # without an ApkReview (info posts) never get a rating.
+  # A stored rating that is not a whole number reads as no rating, so one bad
+  # row cannot make the query fail for the list, the app pages and the reports.
+  def self.safe_rating_sql(column)
+    "CASE WHEN TRIM(#{column}) ~ '^[0-9]{1,2}$' THEN TRIM(#{column})::integer END"
+  end
+
   def self.community_stats_sql
     <<~SQL
       SELECT deduped.topic_id,
@@ -83,13 +101,13 @@ class ::ApkReview < ActiveRecord::Base
         FROM (
           SELECT SUBSTRING(key FROM 't(\\d+)_u')::integer AS topic_id,
                  SUBSTRING(key FROM 't\\d+_u(\\d+)')::integer AS user_id,
-                 value::integer AS rating,
+                 #{safe_rating_sql("value")} AS rating,
                  0 AS source_priority
           FROM plugin_store_rows
           WHERE plugin_name = 'sideloaded_ratings'
           UNION ALL
           SELECT posts.topic_id, posts.user_id,
-                 post_custom_fields.value::integer AS rating,
+                 #{safe_rating_sql("post_custom_fields.value")} AS rating,
                  1 AS source_priority
           FROM post_custom_fields
           INNER JOIN posts ON posts.id = post_custom_fields.post_id

@@ -6,8 +6,12 @@ import { action } from "@ember/object";
 import { getOwner } from "@ember/owner";
 import { cancel, debounce } from "@ember/runloop";
 import { service } from "@ember/service";
+import { htmlSafe } from "@ember/template";
 import PickFilesButton from "discourse/components/pick-files-button";
 import { ajax } from "discourse/lib/ajax";
+import { popupAjaxError } from "discourse/lib/ajax-error";
+import getURL from "discourse/lib/get-url";
+import { escapeExpression } from "discourse/lib/utilities";
 import UppyUpload from "discourse/lib/uppy/uppy-upload";
 import { eq } from "discourse/truth-helpers";
 import { i18n } from "discourse-i18n";
@@ -20,6 +24,7 @@ import ReportOutdatedModal from "./modal/report-outdated";
 
 export default class ApkReviewDisplay extends Component {
   @service modal;
+  @service siteSettings;
   @service appEvents;
   @service composer;
 
@@ -157,6 +162,49 @@ export default class ApkReviewDisplay extends Component {
     return i18n(`sideloaded_apps.categories.${this.review.app_category}`);
   }
 
+  // Forum 2.0: the developer's text keeps its paragraphs, and plain links become links.
+  _paragraphs(text) {
+    return (text || "")
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) =>
+        htmlSafe(
+          escapeExpression(line).replace(
+            /(https?:\/\/[^\s<)]+)/g,
+            (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer nofollow">${url.replace(/^https?:\/\//, "")}</a>`
+          )
+        )
+      );
+  }
+
+  get descriptionParagraphs() {
+    return this._paragraphs(this.review?.app_description);
+  }
+
+  get knownIssuesParagraphs() {
+    return this._paragraphs(this.review?.known_issues);
+  }
+
+  get sourceHost() {
+    try {
+      return new URL(this.review.apk_link).hostname.replace(/^www\./, "");
+    } catch {
+      return "";
+    }
+  }
+
+  // the help topic is linked by id (a site setting): a link by slug alone breaks when the title changes
+  get installHelpUrl() {
+    const id = this.siteSettings.sideloaded_apps_install_help_topic_id;
+    return id > 0 ? getURL(`/t/${id}`) : null;
+  }
+
+  get updatedOn() {
+    const d = this.review?.updated_at ? new Date(this.review.updated_at) : null;
+    return d && !isNaN(d) ? d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
+  }
+
   get hasScreenshots() {
     return this.review?.screenshot_urls?.length > 0;
   }
@@ -166,7 +214,7 @@ export default class ApkReviewDisplay extends Component {
     if (!date) {
       return null;
     }
-    return new Date(date).toLocaleDateString();
+    return new Date(date).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
   }
 
   get communityAvg() {
@@ -212,6 +260,73 @@ export default class ApkReviewDisplay extends Component {
       return true;
     }
     return this.args.currentUser.staff;
+  }
+
+  // ── Forum 2.0: version history and one-step release ──
+  @tracked _releaseOpen = false;
+  @tracked _releaseSaving = false;
+  @tracked _releaseError = null;
+  @tracked _relVersion = "";
+  @tracked _relChangelog = "";
+  @tracked _relLink = "";
+
+  get versions() {
+    return (this.review?.versions || []).map((v) => {
+      const d = v.released_at ? new Date(v.released_at) : null;
+      return {
+        ...v,
+        when: d && !isNaN(d) ? d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "",
+        changelogParagraphs: this._paragraphs(v.changelog),
+      };
+    });
+  }
+
+  @action toggleRelease() {
+    this._releaseOpen = !this._releaseOpen;
+    this._releaseError = null;
+    this._relLink = this.review?.apk_link || "";
+  }
+
+  @action setRel(field, event) {
+    this[field] = event.target.value;
+  }
+
+  @action async submitRelease(event) {
+    event?.preventDefault();
+    this._releaseSaving = true;
+    this._releaseError = null;
+    try {
+      const r = await ajax("/sideloaded-apps/release", {
+        type: "POST",
+        data: { topic_id: this.review.topic_id, version: this._relVersion, changelog: this._relChangelog, apk_link: this._relLink },
+      });
+      this._reviewOverride = r.review;
+      this._releaseOpen = false;
+      this._relVersion = "";
+      this._relChangelog = "";
+    } catch (e) {
+      this._releaseError = e?.jqXHR?.responseJSON?.errors?.join(" ") || e?.jqXHR?.responseJSON?.error || i18n("sideloaded_apps.versions.failed");
+    } finally {
+      this._releaseSaving = false;
+    }
+  }
+
+  // the marks are the Mudita team's: admins and the marks group, not every moderator
+  get canMark() {
+    const u = this.args.currentUser;
+    const group = this.siteSettings.sideloaded_apps_marks_group;
+    return !!u && (u.admin || (u.groups || []).some((g) => g.name === group));
+  }
+
+  @action async setMark(mark, value) {
+    try {
+      // the version on this page goes along: the server refuses "checked" when a newer one is out
+      await ajax("/sideloaded-apps/mark", { type: "POST", data: { topic_id: this.review.topic_id, mark, value, version: this.review.apk_version } });
+    } catch (e) {
+      popupAjaxError(e);
+      return;
+    }
+    this._reviewOverride = { ...this.review, [mark === "verified" ? "verified_by_mudita" : "featured"]: value };
   }
 
   get canReportOutdated() {
@@ -648,6 +763,7 @@ export default class ApkReviewDisplay extends Component {
         const checksumResult = await ajax("/sideloaded-apps/compute-checksum", {
           type: "POST",
           data: {
+            topic_id: this.review.topic_id,
             url: newLink,
             user_checksum: newChecksum,
           },
@@ -1056,6 +1172,7 @@ export default class ApkReviewDisplay extends Component {
                   {{i18n "sideloaded_apps.download_checking"}}
                 {{else}}
                   {{i18n "sideloaded_apps.download_apk"}}
+                  {{#if this.review.apk_version}}v{{this.review.apk_version}}{{/if}}
                 {{/if}}
               </button>
               <ApkVerificationStatus
@@ -1064,6 +1181,12 @@ export default class ApkReviewDisplay extends Component {
               />
             </div>
 
+            <p class="sideloaded-review-display__source">
+              {{#if this.sourceHost}}{{i18n "sideloaded_apps.source.from" host=this.sourceHost}}{{/if}}{{#if this.updatedOn}} · {{i18n "sideloaded_apps.source.updated" date=this.updatedOn}}{{/if}}
+              {{#if this.installHelpUrl}}
+                · <a href={{this.installHelpUrl}}>{{i18n "sideloaded_apps.source.install_help"}}</a>
+              {{/if}}
+            </p>
             <div class="sideloaded-review-display__download-meta">
               {{#if this.review.apk_checksum}}
                 <div class="sideloaded-review-display__download-meta-item">
@@ -1077,12 +1200,6 @@ export default class ApkReviewDisplay extends Component {
               {{/if}}
             </div>
           </div>
-
-          {{#if this.review.app_description}}
-            <div class="sideloaded-review-display__description">
-              <p>{{this.review.app_description}}</p>
-            </div>
-          {{/if}}
 
           {{#if this.hasScreenshots}}
             <div class="sideloaded-review-display__screenshots">
@@ -1102,10 +1219,63 @@ export default class ApkReviewDisplay extends Component {
             </div>
           {{/if}}
 
+          {{#if this.review.app_description}}
+            <div class="sideloaded-review-display__description">
+              {{#each this.descriptionParagraphs as |para|}}<p>{{para}}</p>{{/each}}
+            </div>
+          {{/if}}
+
+          {{#if this.review.verified_by_mudita}}
+            <p class="sideloaded-review-display__verified">{{i18n "sideloaded_apps.checked_note"}}</p>
+          {{/if}}
+          {{#if this.canMark}}
+            <div class="sideloaded-review-display__team">
+              <span>{{i18n "sideloaded_apps.team.label"}}</span>
+              {{#if this.review.verified_by_mudita}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" false)}}>{{i18n "sideloaded_apps.team.remove_checked"}}</button>
+              {{else}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "verified" true)}}>{{i18n "sideloaded_apps.team.mark_checked"}}</button>
+              {{/if}}
+              {{#if this.review.featured}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" false)}}>{{i18n "sideloaded_apps.team.remove_pick"}}</button>
+              {{else}}
+                <button type="button" class="btn btn-small" {{on "click" (fn this.setMark "featured" true)}}>{{i18n "sideloaded_apps.team.mark_pick"}}</button>
+              {{/if}}
+            </div>
+          {{/if}}
+          <div class="sideloaded-review-display__versions">
+            <div class="sideloaded-review-display__versions-head">
+              <h4>{{i18n "sideloaded_apps.versions.title"}}</h4>
+              {{#if this.canEdit}}
+                <button type="button" class="btn btn-default btn-small" {{on "click" this.toggleRelease}}>
+                  {{if this._releaseOpen (i18n "sideloaded_apps.versions.cancel") (i18n "sideloaded_apps.versions.release_new")}}
+                </button>
+              {{/if}}
+            </div>
+            {{#if this._releaseOpen}}
+              <form class="sideloaded-review-display__release" {{on "submit" this.submitRelease}}>
+                <label>{{i18n "sideloaded_apps.versions.new_version"}}<input type="text" placeholder={{i18n "sideloaded_apps.versions.new_version_placeholder"}} value={{this._relVersion}} {{on "input" (fn this.setRel "_relVersion")}} /></label>
+                <label>{{i18n "sideloaded_apps.versions.changelog"}}<textarea rows="4" placeholder={{i18n "sideloaded_apps.versions.changelog_placeholder"}} {{on "input" (fn this.setRel "_relChangelog")}}>{{this._relChangelog}}</textarea></label>
+                <label>{{i18n "sideloaded_apps.versions.download_link"}}<input type="url" value={{this._relLink}} {{on "input" (fn this.setRel "_relLink")}} /></label>
+                {{#if this._releaseError}}<p class="sideloaded-review-display__release-error">{{this._releaseError}}</p>{{/if}}
+                <button type="submit" class="btn btn-primary" disabled={{this._releaseSaving}}>{{i18n "sideloaded_apps.versions.release"}}</button>
+                <p class="sideloaded-review-display__release-note">{{i18n "sideloaded_apps.versions.note"}}</p>
+              </form>
+            {{/if}}
+            <ol class="sideloaded-review-display__version-list">
+              {{#each this.versions as |v|}}
+                <li class={{if v.current "--current"}}>
+                  <b>v{{v.version}}</b>{{#if v.when}} <span>· {{v.when}}</span>{{/if}}{{#if v.current}} <em>{{i18n "sideloaded_apps.versions.current"}}</em>{{/if}}
+                  {{#each v.changelogParagraphs as |para|}}<p>{{para}}</p>{{/each}}
+                </li>
+              {{/each}}
+            </ol>
+          </div>
+
           {{#if this.review.known_issues}}
             <div class="sideloaded-review-display__known-issues">
               <h4>{{i18n "sideloaded_apps.form.known_issues"}}</h4>
-              <p>{{this.review.known_issues}}</p>
+              {{#each this.knownIssuesParagraphs as |para|}}<p>{{para}}</p>{{/each}}
             </div>
           {{/if}}
         {{/if}}

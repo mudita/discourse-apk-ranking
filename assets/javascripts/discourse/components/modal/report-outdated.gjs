@@ -61,7 +61,7 @@ export default class ReportOutdatedModal extends Component {
     this.validationError = null;
 
     try {
-      await ajax("/sideloaded-apps/report-outdated", {
+      const result = await ajax("/sideloaded-apps/report-outdated", {
         type: "POST",
         data: { topic_id: this.topicId, message: trimmed },
       });
@@ -71,11 +71,20 @@ export default class ReportOutdatedModal extends Component {
         window.__container__?.lookup("service:dialog") ||
         window.Discourse?.__container__?.lookup("service:dialog");
       if (dialog) {
-        dialog.alert(i18n("sideloaded_apps.report_outdated_success"));
+        // core may refuse the private message (the member's trust level, a recipient who takes no messages);
+        // the report is then in the team's queue only, and the text says so
+        dialog.alert(
+          i18n(
+            result?.message_sent === false
+              ? "sideloaded_apps.report_outdated_saved"
+              : "sideloaded_apps.report_outdated_success"
+          )
+        );
       }
     } catch (e) {
       this.validationError =
         e.jqXHR?.responseJSON?.error ||
+        e.jqXHR?.responseJSON?.errors?.join(" ") ||
         e.message ||
         i18n("sideloaded_apps.errors.unauthorized");
     } finally {

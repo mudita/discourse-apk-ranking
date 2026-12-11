@@ -2,7 +2,7 @@ import Component from "@glimmer/component";
 import { tracked } from "@glimmer/tracking";
 import { fn } from "@ember/helper";
 import { on } from "@ember/modifier";
-import { action } from "@ember/object";
+import { action, get } from "@ember/object";
 import SortableColumn from "discourse/components/topic-list/header/sortable-column";
 import { ajax } from "discourse/lib/ajax";
 import { apiInitializer } from "discourse/lib/api";
@@ -19,15 +19,22 @@ import ApkMmdBadge from "../components/apk-mmd-badge";
 import ApkReviewDisplay from "../components/apk-review-display";
 import ApkStarRating from "../components/apk-star-rating";
 
+
 // Client-side cache: once a user rates a topic, remember it across
 // composer re-opens (the server value only updates on full page reload)
 const _userRatingsCache = {};
 
-// Staff can toggle to create normal info posts (tutorial, FAQ) instead of app reviews
-let _composerInfoPostMode = false;
-
-export function getComposerInfoPostMode() {
-  return _composerInfoPostMode;
+// Plain topic ("info post") mode. It lives on the composer model as apk_info_post, which is saved with the
+// draft, so a discussion draft opened again is still a plain topic and never turns into the app form.
+// Staff can tick it in the composer; the theme's "New topic" button sets it for members. Always read from the
+// model, never from a remembered flag: one composer can replace another without this outlet being rebuilt.
+export function getComposerInfoPostMode(model) {
+  // read with get(): the field is set with set(), and a plain read would not re-render the composer
+  return (
+    !!model &&
+    get(model, "action") === "createTopic" &&
+    get(model, "apk_info_post") === true
+  );
 }
 
 export default apiInitializer((api) => {
@@ -36,6 +43,9 @@ export default apiInitializer((api) => {
   if (!siteSettings.sideloaded_apps_ranking_enabled) {
     return;
   }
+
+  // the plain topic choice is kept in the draft (see getComposerInfoPostMode)
+  api.serializeToDraft("apk_info_post");
 
   const categorySlug = siteSettings.sideloaded_apps_category_slug;
 
@@ -110,6 +120,16 @@ export default apiInitializer((api) => {
     "other",
   ];
 
+  // Every app row carries its category as a class, so the pills filter rows
+  // loaded later too ("Load more") and do not depend on a core controller.
+  api.registerValueTransformer(
+    "topic-list-item-class",
+    ({ value, context }) => {
+      const cat = context?.topic?.apk_app_category;
+      return cat ? [...value, `apk-category--${cat}`] : value;
+    }
+  );
+
   api.renderInOutlet(
     "discovery-above",
     class SideloadedCategoryFilter extends Component {
@@ -140,30 +160,11 @@ export default apiInitializer((api) => {
         });
       }
 
-      _tagTopicRows() {
-        const controller = api.container.lookup("controller:discovery/topics");
-        const topics = controller?.model?.topics;
-        if (!topics) {
-          return;
-        }
-        topics.forEach((topic) => {
-          const cat = topic.apk_app_category;
-          if (!cat) {
-            return;
-          }
-          const row = document.querySelector(
-            `tr.topic-list-item[data-topic-id="${topic.id}"]`
-          );
-          row?.setAttribute("data-apk-category", cat);
-        });
-      }
-
       @action
       setCategory(cat) {
         this.activeCategory = this.activeCategory === cat ? null : cat;
         this._clearBodyFilterClasses();
         if (this.activeCategory) {
-          this._tagTopicRows();
           document.body.classList.add(`apk-filter--${this.activeCategory}`);
         }
       }
@@ -220,7 +221,7 @@ export default apiInitializer((api) => {
       if (slug !== categorySlug) {
         return;
       }
-      if (model?.action === "createTopic" && !getComposerInfoPostMode()) {
+      if (model?.action === "createTopic" && !getComposerInfoPostMode(model)) {
         return i18n("sideloaded_apps.form.title");
       }
     },
@@ -229,7 +230,7 @@ export default apiInitializer((api) => {
       if (slug !== categorySlug) {
         return;
       }
-      if (model?.action === "createTopic" && !getComposerInfoPostMode()) {
+      if (model?.action === "createTopic" && !getComposerInfoPostMode(model)) {
         return "sideloaded_apps.form.submit";
       }
     },
@@ -257,16 +258,10 @@ export default apiInitializer((api) => {
         return false;
       }
 
-      @tracked isInfoPostMode = false;
-
-      constructor() {
-        super(...arguments);
-        _composerInfoPostMode = false;
-      }
-
-      willDestroy() {
-        super.willDestroy?.(...arguments);
-        _composerInfoPostMode = false;
+      // The theme's "New topic" button under Questions and discussion opens the composer with
+      // apk_info_post set, for members too; a saved draft brings the same value back.
+      get isInfoPostMode() {
+        return getComposerInfoPostMode(this.args.outletArgs?.model);
       }
 
       get isNewTopic() {
@@ -302,8 +297,7 @@ export default apiInitializer((api) => {
       @action
       toggleInfoPostMode(event) {
         const checked = event?.target?.checked ?? !this.isInfoPostMode;
-        this.isInfoPostMode = checked;
-        _composerInfoPostMode = checked;
+        this.args.outletArgs?.model?.set?.("apk_info_post", checked);
       }
 
       <template>
@@ -357,7 +351,7 @@ export default apiInitializer((api) => {
       if (
         model?.action === "createTopic" &&
         model?.category?.slug === categorySlug &&
-        !getComposerInfoPostMode()
+        !getComposerInfoPostMode(model)
       ) {
         return false;
       }
@@ -377,7 +371,7 @@ export default apiInitializer((api) => {
     }
 
     if (model?.action === "createTopic") {
-      if (getComposerInfoPostMode()) {
+      if (getComposerInfoPostMode(model)) {
         return Promise.resolve();
       }
 
@@ -425,6 +419,7 @@ export default apiInitializer((api) => {
             const dialog = api.container.lookup("service:dialog");
             const msg =
               err.jqXHR?.responseJSON?.error ||
+              err.jqXHR?.responseJSON?.errors?.join(" ") ||
               i18n("sideloaded_apps.link_validation.verification_failed");
             dialog.alert(msg);
           }
@@ -573,14 +568,27 @@ export default apiInitializer((api) => {
         <span class="sideloaded-community-count">
           ({{@topic.apk_community_count}})
         </span>
+      {{else if @topic.apk_app_category}}
+        <span class="sideloaded-no-rating">{{i18n
+            "sideloaded_apps.rating.no_ratings"
+          }}</span>
       {{else}}
-        <span class="sideloaded-no-rating">—</span>
+        {{! a plain topic cannot be rated: a dash, not "No ratings yet" }}
+        <span aria-hidden="true" class="sideloaded-no-rating">-</span>
       {{/if}}
     </td>
   </template>;
 
   function formatRating(value) {
     return parseFloat(value).toFixed(1);
+  }
+
+  // The list has two layouts (review, 11 Dec 2026). The default gives the category, the icon and every badge its
+  // own column on desktop and a badge row on mobile. With sideloaded_apps_compact_list_layout on, they sit in the
+  // title cell instead and no column is added except the rating.
+  const compactList = !!siteSettings.sideloaded_apps_compact_list_layout;
+  if (compactList) {
+    document.body.classList.add("sideloaded-compact-list");
   }
 
   function appCategoryLabel(topic) {
@@ -662,10 +670,12 @@ export default apiInitializer((api) => {
         header: CommunityRatingHeader,
         item: CommunityRatingItem,
       },
-      { after: "posters", before: "replies" }
+      compactList
+        ? { after: "posters" }
+        : { after: "posters", before: "replies" }
     );
 
-    if (api.container.lookup("service:site").mobileView) {
+    if (compactList || api.container.lookup("service:site").mobileView) {
       return columns;
     }
 
@@ -698,14 +708,14 @@ export default apiInitializer((api) => {
     return columns;
   });
 
-  // ── 8. TOPIC LIST (mobile): app icon instead of the avatar (blank when the
-  // app has none), badges under the title. Desktop renders these as columns
-  // (see the transformer above).
+  // ── 8. TOPIC LIST (mobile, column layout): app icon instead of the avatar
+  // (blank when the app has none), badges under the title. Desktop renders
+  // these as columns (see the transformer above).
   api.renderInOutlet(
     "topic-list-item-mobile-avatar",
     class SideloadedMobileAppIcon extends Component {
       static shouldRender(args) {
-        return !!args.topic?.apk_app_name;
+        return !compactList && !!args.topic?.apk_app_name;
       }
 
       <template>
@@ -733,7 +743,9 @@ export default apiInitializer((api) => {
     class SideloadedMobileAppBadges extends Component {
       static shouldRender(args, _context, owner) {
         return (
-          !!args.topic?.apk_app_name && owner.lookup("service:site").mobileView
+          !compactList &&
+          !!args.topic?.apk_app_name &&
+          owner.lookup("service:site").mobileView
         );
       }
 
@@ -760,9 +772,84 @@ export default apiInitializer((api) => {
     }
   );
 
+  // ── 8a. TOPIC LIST (compact layout): Category -> badges -> Logo in the title cell ──
+  api.renderInOutlet(
+    "topic-list-before-link",
+    class SideloadedAppListBadge extends Component {
+      static shouldRender(args) {
+        return compactList && !!args.topic?.apk_app_name;
+      }
+
+      get topic() {
+        return this.args.outletArgs?.topic;
+      }
+
+      get topicUrl() {
+        return this.topic?.url;
+      }
+
+      get appCategory() {
+        const cat = this.topic?.apk_app_category;
+        if (!cat) {
+          return null;
+        }
+        return i18n(`sideloaded_apps.categories.${cat}`);
+      }
+
+      get iconUrl() {
+        return this.topic?.apk_icon_url;
+      }
+
+      get isDeveloper() {
+        return !!this.topic?.apk_author_is_developer;
+      }
+
+      get isMmd() {
+        return !!this.topic?.apk_mmd_dedicated;
+      }
+
+      get inkappsUrl() {
+        return this.topic?.apk_inkapps_url;
+      }
+
+      <template>
+        {{! Order: category app -> logo -> dev badge (topic name from core, then rating in after-title) }}
+        {{#if this.appCategory}}
+          <span class="sideloaded-app-category-badge">
+            {{this.appCategory}}
+          </span>
+        {{/if}}
+        {{#if this.inkappsUrl}}
+          <ApkInkappsBadge @url={{this.inkappsUrl}} />
+        {{/if}}
+        {{#if this.isMmd}}
+          <ApkMmdBadge class="sideloaded-topic-list-mmd-badge" />
+        {{/if}}
+        {{#if this.isDeveloper}}
+          <span class="sideloaded-dev-badge">{{i18n
+              "sideloaded_apps.dev_badge"
+            }}</span>
+        {{/if}}
+        {{#if this.iconUrl}}
+          <a
+            href={{this.topicUrl}}
+            class="sideloaded-topic-list-icon-link"
+            data-topic-id={{this.topic.id}}
+          >
+            <img
+              src={{this.iconUrl}}
+              alt=""
+              class="sideloaded-topic-list-icon"
+            />
+          </a>
+        {{/if}}
+      </template>
+    }
+  );
+
   // ── 8b. TOPIC LIST: "Updated" label after the title ──
-  // Version and checksum updates no longer bump the topic, so this label is
-  // how people without GitHub or Obtainium notice a new release.
+  // A small inline label for the days after a new version or file. A new
+  // version also bumps the topic.
   api.renderInOutlet(
     "topic-list-after-title",
     class SideloadedUpdatedBadge extends Component {

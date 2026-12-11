@@ -144,6 +144,10 @@ module ::DiscourseApkRanking
       )
     end
 
+    PROBE_GET_LIMIT = 64 * 1024
+    class ProbeEnough < StandardError
+    end
+
     def self.perform_head(uri, open_timeout:, read_timeout:)
       FinalDestination::HTTP.start(
         uri.host, uri.port,
@@ -160,7 +164,20 @@ module ::DiscourseApkRanking
           get["User-Agent"] = USER_AGENT
           get["Accept"] = "*/*"
           get["Range"] = "bytes=0-0"
-          response = http.request(get)
+          # a server may ignore Range and send the whole file: read at most 64 KB, then stop
+          response = nil
+          begin
+            http.request(get) do |res|
+              response = res
+              seen = 0
+              res.read_body do |chunk|
+                seen += chunk.bytesize
+                raise ProbeEnough if seen >= PROBE_GET_LIMIT
+              end
+            end
+          rescue ProbeEnough
+            # enough read to know the link answers
+          end
         end
 
         response

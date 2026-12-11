@@ -90,6 +90,94 @@ register_editable_topic_custom_field(:apk_icon_url)
 register_editable_topic_custom_field(:apk_mmd_dedicated)
 
 after_initialize do
+  # Forum 2.0: who counts as the Community Apps team: staff, plus the groups that moderate the apps category
+  module ::DiscourseApkRanking
+    def self.apps_category
+      Category.find_by(slug: SiteSetting.sideloaded_apps_category_slug)
+    end
+
+    # Staff, plus the groups that moderate the apps category while core's enable_category_group_moderation is on.
+    # This runs for the current user on every page load, so it must not cost a query: the moderating group ids
+    # are cached (cleared when a moderation group changes), and the member's own group ids are the ones core has
+    # already loaded for the request (review, 11 Dec 2026).
+    def self.apps_team?(user)
+      return false unless user
+      return true if user.staff?
+      return false unless SiteSetting.enable_category_group_moderation
+      ids = apps_moderation_group_ids
+      ids.present? && user.in_any_groups?(ids)
+    end
+
+    def self.moderation_groups_cache_key
+      "apk_ranking_moderation_groups_#{SiteSetting.sideloaded_apps_category_slug}"
+    end
+
+    def self.apps_moderation_group_ids
+      Discourse.cache.fetch(moderation_groups_cache_key, expires_in: 5.minutes) do
+        CategoryModerationGroup.joins(:category).where(categories: { slug: SiteSetting.sideloaded_apps_category_slug }).pluck(:group_id)
+      end
+    end
+
+    # Checked by Mudita and Featured are the Mudita team's marks: admins and the marks group only, not
+    # every staff account, because community moderators are staff in Discourse
+    def self.marks_allowed?(user)
+      return false unless user
+      user.admin? || user.groups.exists?(name: SiteSetting.sideloaded_apps_marks_group)
+    end
+
+    # "Checked by Mudita" describes one file. It goes when the version, the checksum or the link changes, and
+    # when the link check finds another file under the same link (review, 11 Dec 2026). Removed from the cached
+    # fields too, so a later save cannot write it back; the change is written to the staff action log.
+    def self.clear_mudita_check(topic, reason, actor = Discourse.system_user)
+      return unless topic
+      verified = topic.custom_fields.delete("apk_verified_by_mudita")
+      topic.custom_fields.delete("apk_verified_at")
+      topic.save_custom_fields
+      return unless verified == "true"
+      StaffActionLogger.new(actor).log_custom("apk_check_cleared", topic_id: topic.id, details: "#{reason}: Checked by Mudita cleared until the team checks again")
+    end
+
+    # true when a link check downloaded the file and its checksum is not the stored one
+    def self.file_changed?(result)
+      result[:status] == "inconsistent" && result[:checksum].present?
+    end
+
+    # The first link check of a new app runs when its topic is created or approved. It has a limit as well:
+    # 10 per 10 minutes for one author. Over it the app is saved without a first check and the scheduled check,
+    # which looks at each link at most once per interval, does it later (review, 11 Dec 2026).
+    def self.first_probe_allowed?(user)
+      RateLimiter.new(user, "apk_probe_new_app", 10, 10.minutes).performed!(raise_error: false) != false
+    end
+
+    def self.create_unchecked_verification(topic_id)
+      ApkVerification.create!(
+        topic_id: topic_id, availability_status: "unknown", availability_description: "Not checked yet",
+        consistency_status: "unknown", consistency_description: "Not checked yet",
+      )
+    end
+
+    # the category's moderating groups get report messages only while category group moderation is switched on
+    def self.apps_moderator_usernames
+      return [] unless SiteSetting.enable_category_group_moderation
+      ids = apps_moderation_group_ids
+      return [] if ids.empty?
+      User.joins(:group_users).where(group_users: { group_id: ids }).human_users.distinct.pluck(:username)
+    rescue StandardError
+      []
+    end
+  end
+
+  add_to_serializer(:current_user, :apps_team) { ::DiscourseApkRanking.apps_team?(object) }
+  # A hard-deleted topic takes its version history and its reports with it (review, 11 Dec 2026); neither table
+  # has a foreign key. The migration of the same date removes the rows left behind earlier.
+  add_model_callback(:topic, :after_destroy) do
+    ApkVersion.where(topic_id: id).delete_all
+    ApkReport.where(topic_id: id).delete_all
+  end
+  # core removes a category's moderating groups without callbacks on the join rows, so a saved category clears
+  # the cache as well
+  add_model_callback(CategoryModerationGroup, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
+  add_model_callback(:category, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
   require Rails.root.join("app/models/topic_list.rb").to_s
   TopicList.preloaded_custom_fields << "apk_author_is_developer"
   TopicList.preloaded_custom_fields << "apk_icon_url"
@@ -101,6 +189,8 @@ after_initialize do
   require_relative "lib/link_probe"
   require_relative "app/models/apk_review"
   require_relative "app/models/apk_verification"
+  require_relative "app/models/apk_version"
+  require_relative "app/models/apk_report"
   require_relative "app/controllers/apk_reviews_controller"
   require_relative "app/serializers/apk_review_serializer"
   require_relative "app/jobs/scheduled/verify_apk_links"
@@ -216,6 +306,12 @@ after_initialize do
     post "/sideloaded-apps/verify-now" => "apk_reviews#verify_now"
     post "/sideloaded-apps/report-outdated" => "apk_reviews#report_outdated"
     get "/sideloaded-apps/top" => "apk_reviews#top"
+    get "/sideloaded-apps/catalog" => "apk_reviews#catalog"
+    post "/sideloaded-apps/release" => "apk_reviews#release"
+    get "/sideloaded-apps/queue" => "apk_reviews#queue"
+    get "/sideloaded-apps/insights" => "apk_reviews#insights"
+    post "/sideloaded-apps/reports/:id/resolve" => "apk_reviews#resolve_report"
+    post "/sideloaded-apps/mark" => "apk_reviews#mark"
   end
 
   # ── Topic preload helpers ───────────────────────────
@@ -513,7 +609,9 @@ after_initialize do
       append: true,
     )
 
-    if apk_link.present?
+    if apk_link.present? && !::DiscourseApkRanking.first_probe_allowed?(user)
+      ::DiscourseApkRanking.create_unchecked_verification(topic.id)
+    elsif apk_link.present?
       probe = ::DiscourseApkRanking::LinkProbe.probe(apk_link, open_timeout: 5, read_timeout: 5)
       link_available = probe.error.nil? && probe.code&.between?(200, 299)
 
@@ -630,7 +728,9 @@ after_initialize do
       append: true,
     )
 
-    if apk_link.present?
+    if apk_link.present? && !::DiscourseApkRanking.first_probe_allowed?(user)
+      ::DiscourseApkRanking.create_unchecked_verification(topic.id)
+    elsif apk_link.present?
       probe = ::DiscourseApkRanking::LinkProbe.probe(apk_link, open_timeout: 5, read_timeout: 5)
       link_available = probe.error.nil? && probe.code&.between?(200, 299)
 

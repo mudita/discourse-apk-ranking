@@ -4,8 +4,21 @@ en:
   sideloaded_apps:
     errors:
       not_found: "Review not found"
-      not_in_category: "This topic is not in the Community Apps Ranking category"
+      not_in_category: "This topic is not in the Kompakt App Ranking category"
+      version_changed: "This app is now at version %{version}. Reload the page and check that version."
       inkapps_invalid_url: "Paste the app page link from inkapps.mudita.com, e.g. https://inkapps.mudita.com/apps/…"
+    release:
+      only_author: "Only the person who posted the app can release a version"
+      version_required: "Version is required"
+      changelog_required: "Say what changed"
+      link_invalid: "Enter a full download link, starting with https:// or http://"
+      announcement: |
+        **Version %{version} is out.**
+
+        %{changelog}
+    checksum:
+      only_app_people: "Only the app author, the Kompakt App Ranking team, or staff can compute a checksum"
+      only_posters: "Only people who can post an app in Kompakt App Ranking can compute a checksum"
     report_outdated:
       pm_title: "Outdated version report: %{app_name}"
       pm_body: |
@@ -14,4 +27,5 @@ en:
         Please check and update the review if needed.
       cannot_report_own: "You cannot report your own review"
       no_recipients: "No recipients"
+      already_reported: "You already reported this app. The team has your report."
       min_length: "Minimum %{count} characters required"

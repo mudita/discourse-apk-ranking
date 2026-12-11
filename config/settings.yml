@@ -2,11 +2,24 @@ plugins:
   sideloaded_apps_ranking_enabled:
     default: true
     client: true
-    description: "Enable the Community Apps Ranking plugin"
+    description: "Enable the Kompakt App Ranking plugin"
   sideloaded_apps_category_slug:
     default: "sideloaded-apps-ranking"
     client: true
-    description: "Slug of the category used for the Community Apps Ranking (must match the category you create)"
+    description: "Slug of the category used for the Kompakt App Ranking (must match the category you create)"
+  sideloaded_apps_marks_group:
+    default: "MuditaTeam"
+    client: true
+    description: "Group whose members (with admins) may set Checked by Mudita and Team pick on apps. Moderators who are not in it cannot."
+  sideloaded_apps_compact_list_layout:
+    default: false
+    client: true
+    description: "App list: show the category, the icon and the badges inside the title cell. Off keeps a separate column for each (the default layout)."
+  sideloaded_apps_install_help_topic_id:
+    default: 0
+    min: 0
+    client: true
+    description: "Id of the topic that explains how to install an app on the Kompakt. App pages link to it by id, so the link survives a new title. 0 hides the link."
   sideloaded_apps_ranking_confidence_votes:
     default: 5
     min: 0
