@@ -125,6 +125,20 @@ after_initialize do
       result[:status] == "inconsistent" && result[:checksum].present?
     end
 
+    # The first link check of a new app runs when its topic is created or approved. It has a limit as well:
+    # 10 per 10 minutes for one author. Over it the app is saved without a first check and the scheduled check,
+    # which looks at each link at most once per interval, does it later (review, 11 Dec 2026).
+    def self.first_probe_allowed?(user)
+      RateLimiter.new(user, "apk_probe_new_app", 10, 10.minutes).performed!(raise_error: false) != false
+    end
+
+    def self.create_unchecked_verification(topic_id)
+      ApkVerification.create!(
+        topic_id: topic_id, availability_status: "unknown", availability_description: "Not checked yet",
+        consistency_status: "unknown", consistency_description: "Not checked yet",
+      )
+    end
+
     def self.apps_moderator_usernames
       cat = apps_category
       return [] unless cat
@@ -568,7 +582,9 @@ after_initialize do
       append: true,
     )
 
-    if apk_link.present?
+    if apk_link.present? && !::DiscourseApkRanking.first_probe_allowed?(user)
+      ::DiscourseApkRanking.create_unchecked_verification(topic.id)
+    elsif apk_link.present?
       probe = ::DiscourseApkRanking::LinkProbe.probe(apk_link, open_timeout: 5, read_timeout: 5)
       link_available = probe.error.nil? && probe.code&.between?(200, 299)
 
@@ -685,7 +701,9 @@ after_initialize do
       append: true,
     )
 
-    if apk_link.present?
+    if apk_link.present? && !::DiscourseApkRanking.first_probe_allowed?(user)
+      ::DiscourseApkRanking.create_unchecked_verification(topic.id)
+    elsif apk_link.present?
       probe = ::DiscourseApkRanking::LinkProbe.probe(apk_link, open_timeout: 5, read_timeout: 5)
       link_available = probe.error.nil? && probe.code&.between?(200, 299)
 

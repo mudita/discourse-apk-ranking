@@ -414,7 +414,8 @@ describe ApkReviewsController do
       post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
 
       expect(response.status).to eq(429)
-      expect(response.parsed_body["error"]).to eq("Too many requests. Please try again later.")
+      expect(response.headers["Retry-After"].to_i).to be_between(1, 600)
+      expect(response.parsed_body["error_type"]).to eq("rate_limit")
     end
 
     it "limits checksums per IP across accounts" do
@@ -426,6 +427,33 @@ describe ApkReviewsController do
       post "/sideloaded-apps/compute-checksum.json", params: { url: "https://example.com/app.apk" }
 
       expect(response.status).to eq(429)
+    end
+  end
+
+  describe "first link check of a new app" do
+    after { RateLimiter.disable }
+
+    it "stops after 10 new apps in 10 minutes and leaves the rest to the scheduled check" do
+      author = Fabricate(:user)
+      probe = ::DiscourseApkRanking::LinkProbe::ProbeResult.new(ok: true, code: 200, link_type: "file", error: nil)
+      expect(::DiscourseApkRanking::LinkProbe).to receive(:probe).exactly(10).times.and_return(probe)
+      topics =
+        11.times.map do |i|
+          topic = Fabricate(:topic, category: sideloaded_category, user: author)
+          topic.custom_fields.merge!(
+            "apk_app_name" => "App #{i}", "apk_link" => "https://example.com/#{i}.apk", "apk_version" => "1.0",
+            "apk_author_rating" => "4", "apk_description" => "A useful app with at least twenty characters.",
+          )
+          topic.save_custom_fields
+          topic
+        end
+
+      RateLimiter.enable
+      topics.each { |topic| DiscourseEvent.trigger(:topic_created, topic, {}, author) }
+
+      expect(ApkReview.where(topic_id: topics.map(&:id)).count).to eq(11)
+      expect(ApkVerification.find_by(topic_id: topics.first.id).availability_status).to eq("available")
+      expect(ApkVerification.find_by(topic_id: topics.last.id)).to have_attributes(availability_status: "unknown", last_checked_at: nil)
     end
   end
 

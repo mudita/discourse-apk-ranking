@@ -9,8 +9,6 @@ class ::ApkReviewsController < ::ApplicationController
   before_action :ensure_checksum_access, only: :compute_checksum
   before_action :rate_limit_outbound_probe, only: %i[compute_checksum track_download validate_link verify_now update release]
 
-  rescue_from RateLimiter::LimitExceeded, with: :render_rate_limited
-
   def index
     page = params[:page].to_i
     per_page = 20
@@ -670,17 +668,14 @@ class ::ApkReviewsController < ::ApplicationController
     end
   end
 
-  # requests per 10 minutes, per user and (doubled) per IP; the checksum downloads a whole APK, so it is the tightest
+  # requests per 10 minutes, per user and (doubled) per IP; the checksum downloads a whole APK, so it is the tightest.
+  # Over the limit core answers: 429 with Retry-After and its own message (review, 11 Dec 2026).
   PROBE_LIMITS = { "compute_checksum" => 5, "validate_link" => 30, "track_download" => 60, "verify_now" => 20, "update" => 20, "release" => 20 }.freeze
 
   def rate_limit_outbound_probe
     max = PROBE_LIMITS.fetch(action_name, 20)
     RateLimiter.new(current_user, "apk_probe_#{action_name}", max, 10.minutes).performed!
     RateLimiter.new(nil, "apk_probe_#{action_name}_ip_#{request.remote_ip}", max * 2, 10.minutes).performed!
-  end
-
-  def render_rate_limited
-    render json: { error: "Too many requests. Please try again later." }, status: :too_many_requests
   end
 
   def compute_checksum_for(url, original_checksum)
