@@ -9,6 +9,7 @@ import { service } from "@ember/service";
 import { htmlSafe } from "@ember/template";
 import PickFilesButton from "discourse/components/pick-files-button";
 import { ajax } from "discourse/lib/ajax";
+import { popupAjaxError } from "discourse/lib/ajax-error";
 import { escapeExpression } from "discourse/lib/utilities";
 import UppyUpload from "discourse/lib/uppy/uppy-upload";
 import { eq } from "discourse/truth-helpers";
@@ -311,7 +312,13 @@ export default class ApkReviewDisplay extends Component {
   }
 
   @action async setMark(mark, value) {
-    await ajax("/sideloaded-apps/mark", { type: "POST", data: { topic_id: this.review.topic_id, mark, value } });
+    try {
+      // the version on this page goes along: the server refuses "checked" when a newer one is out
+      await ajax("/sideloaded-apps/mark", { type: "POST", data: { topic_id: this.review.topic_id, mark, value, version: this.review.apk_version } });
+    } catch (e) {
+      popupAjaxError(e);
+      return;
+    }
     this._reviewOverride = { ...this.review, [mark === "verified" ? "verified_by_mudita" : "featured"]: value };
   }
 

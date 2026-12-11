@@ -573,6 +573,36 @@ describe ApkReviewsController do
       expect(TopicCustomField.exists?(topic_id: topic_in_sideloaded.id, name: "apk_featured")).to eq(true)
     end
 
+    it "refuses a mark on an app the team member cannot see" do
+      apk_review_for_topic(topic_in_sideloaded)
+      topic_in_sideloaded.update!(category: Fabricate(:private_category, group: Fabricate(:group)))
+      member = Fabricate(:user)
+      team.add(member)
+      sign_in(member)
+      post "/sideloaded-apps/mark.json", params: { topic_id: topic_in_sideloaded.id, mark: "featured", value: "true" }
+      expect(response.status).to eq(404)
+      expect(TopicCustomField.exists?(topic_id: topic_in_sideloaded.id, name: "apk_featured")).to eq(false)
+    end
+
+    it "sets Checked by Mudita only for the version the team member saw" do
+      review = apk_review_for_topic(topic_in_sideloaded)
+      member = Fabricate(:user)
+      team.add(member)
+      sign_in(member)
+      review.update_column(:apk_version, "2.0.0") # released while the page was open
+
+      post "/sideloaded-apps/mark.json", params: { topic_id: topic_in_sideloaded.id, mark: "verified", value: "true", version: "1.2.3" }
+      expect(response.status).to eq(409)
+      expect(response.parsed_body["errors"].first).to include("2.0.0")
+      post "/sideloaded-apps/mark.json", params: { topic_id: topic_in_sideloaded.id, mark: "verified", value: "true" }
+      expect(response.status).to eq(409)
+      expect(TopicCustomField.exists?(topic_id: topic_in_sideloaded.id, name: "apk_verified_by_mudita")).to eq(false)
+
+      post "/sideloaded-apps/mark.json", params: { topic_id: topic_in_sideloaded.id, mark: "verified", value: "true", version: "v2.0.0" }
+      expect(response.status).to eq(200)
+      expect(TopicCustomField.exists?(topic_id: topic_in_sideloaded.id, name: "apk_verified_by_mudita")).to eq(true)
+    end
+
     it "refuses a mark on a topic that is not an app" do
       member = Fabricate(:user)
       team.add(member)
@@ -601,6 +631,22 @@ describe ApkReviewsController do
         expect(response.status).to eq(403)
         expect(report.reload.status).to eq("done")
       end
+    end
+
+    it "hides a report from a category moderator once the app is somewhere they cannot see" do
+      SiteSetting.enable_category_group_moderation = true
+      group = Fabricate(:group)
+      Fabricate(:category_moderation_group, category: sideloaded_category, group: group)
+      moderator = Fabricate(:user)
+      group.add(moderator)
+      report = ApkReport.create!(topic: topic, user: reporter, kind: "outdated")
+      topic.update!(category: Fabricate(:private_category, group: Fabricate(:group)))
+      sign_in(moderator)
+
+      post "/sideloaded-apps/reports/#{report.id}/resolve.json"
+
+      expect(response.status).to eq(404)
+      expect(report.reload.status).to eq("open")
     end
 
     it "lets the apps team resolve and reopen using boolean form values" do

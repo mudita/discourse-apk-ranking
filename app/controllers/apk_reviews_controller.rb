@@ -156,6 +156,8 @@ class ::ApkReviewsController < ::ApplicationController
   def resolve_report
     raise Discourse::InvalidAccess unless ::DiscourseApkRanking.apps_team?(current_user)
     rep = ApkReport.find(params[:id])
+    # a report on an app this person can no longer see does not exist for them (review, 11 Dec 2026)
+    raise Discourse::NotFound unless rep.topic && guardian.can_see?(rep.topic)
     reopen = ActiveModel::Type::Boolean.new.cast(params[:reopen])
     rep.update!(status: reopen ? "open" : "done", resolved_by_id: current_user.id, resolved_at: Time.current)
     render json: { success: true, status: rep.status }
@@ -193,11 +195,18 @@ class ::ApkReviewsController < ::ApplicationController
   # The team's marks on an app: checked by the Mudita team, featured on the Kompakt App Ranking page.
   def mark
     raise Discourse::InvalidAccess unless ::DiscourseApkRanking.marks_allowed?(current_user)
-    topic = Topic.find(params[:topic_id])
-    # only on an app page in Kompakt App Ranking, never on an unrelated topic
-    raise Discourse::NotFound unless ApkReview.exists?(topic_id: topic.id)
+    topic = Topic.find_by(id: params[:topic_id])
+    review = topic && ApkReview.find_by(topic_id: topic.id)
+    # only on an app page in Kompakt App Ranking, never on an unrelated topic, and only on an app this person
+    # can see, as in the other actions (review, 11 Dec 2026)
+    raise Discourse::NotFound unless review && guardian.can_see?(topic)
     field = { "verified" => "apk_verified_by_mudita", "featured" => "apk_featured" }[params[:mark].to_s] or raise Discourse::InvalidParameters
     value = params[:value].to_s == "true"
+    # "Checked by Mudita" is about one version: the page says which version the team member was looking at, and a
+    # page left open while the developer released a newer one must not mark that newer one
+    if field == "apk_verified_by_mudita" && value && ApkVersion.plain(params[:version]) != ApkVersion.plain(review.apk_version)
+      return render_json_error(I18n.t("sideloaded_apps.errors.version_changed", version: ApkVersion.plain(review.apk_version)), status: 409)
+    end
     TopicCustomField.where(topic_id: topic.id, name: field).delete_all
     TopicCustomField.create!(topic_id: topic.id, name: field, value: "true") if value
     # Forum 2.0: remember when the team checked the app, so members see "Checked by Mudita" with the date
@@ -206,8 +215,7 @@ class ::ApkReviewsController < ::ApplicationController
       TopicCustomField.create!(topic_id: topic.id, name: "apk_verified_at", value: Date.current.iso8601) if value
     end
     # Forum 2.0: every mark change goes to the staff action log (who, which app, which version)
-    review = ApkReview.find_by(topic_id: topic.id)
-    StaffActionLogger.new(current_user).log_custom("apk_mark_#{params[:mark]}", topic_id: topic.id, details: "#{value ? 'set' : 'removed'} on #{review&.app_name} #{review&.apk_version}")
+    StaffActionLogger.new(current_user).log_custom("apk_mark_#{params[:mark]}", topic_id: topic.id, details: "#{value ? 'set' : 'removed'} on #{review.app_name} #{review.apk_version}")
     render json: { success: true, mark: params[:mark], value: value }
   end
 
