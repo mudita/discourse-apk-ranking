@@ -766,6 +766,51 @@ describe ApkReviewsController do
     end
   end
 
+  describe "the release announcement goes through core's post checks" do
+    let(:author) { Fabricate(:user, trust_level: TrustLevel[0], refresh_auto_groups: true) }
+    let(:topic) { Fabricate(:topic, category: sideloaded_category, user: author) }
+    let!(:review) do
+      Fabricate(:post, topic: topic, user: author)
+      apk_review_for_topic(topic)
+    end
+
+    before { sign_in(author) }
+
+    def release(changelog)
+      post "/sideloaded-apps/release.json", params: { topic_id: topic.id, version: "2.0.0", changelog: changelog }
+    end
+
+    def expect_nothing_released
+      expect(response.status).to eq(422)
+      expect(response.parsed_body["errors"]).to be_present
+      expect(response.parsed_body["errors"].join).not_to include("Unprocessable")
+      expect(review.reload.apk_version).to eq("1.2.3")
+      expect(ApkVersion.where(topic_id: topic.id)).to be_empty
+      expect(topic.reload.posts.count).to eq(1)
+    end
+
+    it "refuses a blocked watched word" do
+      Fabricate(:watched_word, word: "casinoword", action: WatchedWord.actions[:block])
+      release("Now with casinoword inside")
+      expect_nothing_released
+      expect(response.parsed_body["errors"].join).to include("casinoword")
+    end
+
+    it "keeps the link limit for new members" do
+      SiteSetting.newuser_max_links = 2
+      release((1..6).map { |i| "https://example.com/page#{i}" }.join(" "))
+      expect_nothing_released
+    end
+
+    it "says why when the topic is closed, and keeps Checked by Mudita" do
+      mark_checked(topic)
+      topic.update!(closed: true)
+      release("Faster start")
+      expect_nothing_released
+      expect(topic.reload.custom_fields["apk_verified_by_mudita"]).to eq("true")
+    end
+  end
+
   # one ratings calculation, the same as the apps list
   describe "#catalog" do
     it "sends the same rating the apps list shows" do

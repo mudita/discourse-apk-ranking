@@ -97,6 +97,7 @@ class ::ApkReviewsController < ::ApplicationController
     # one release is one change: version history, the review, the cleared check and the announcement are written
     # together or not at all. A release is a new file even under the same link, so the old checksum never
     # carries over and the last link check no longer says "consistent" (review, 11 Dec 2026)
+    post_errors = nil
     ActiveRecord::Base.transaction do
       ApkVersion.start_history_for(review)
       ApkVersion.create!(topic_id: review.topic_id, user_id: current_user.id, version: version, changelog: changelog, apk_link: link, released_at: Time.current)
@@ -109,8 +110,18 @@ class ::ApkReviewsController < ::ApplicationController
       # Forum 2.0: "Checked by Mudita" describes one version, so a new version clears it until the team checks again,
       # and the change is written to the staff action log
       clear_mudita_check(review.topic, "Version #{version}")
-      PostCreator.create!(current_user, topic_id: review.topic_id, raw: "**Version #{version} is out.**\n\n#{changelog}", skip_validations: true)
+      # The announcement is the author's own text in public, so it goes through core's checks like any reply:
+      # watched words, link limits for new members, rate limits, closed or archived topics, slow mode, silenced
+      # accounts. When core refuses it, nothing of the release is kept and the member reads core's reason
+      # (review, 11 Dec 2026).
+      creator = PostCreator.new(current_user, topic_id: review.topic_id, raw: "**Version #{version} is out.**\n\n#{changelog}")
+      creator.create
+      if creator.errors.present?
+        post_errors = creator.errors.full_messages
+        raise ActiveRecord::Rollback
+      end
     end
+    return render json: { errors: post_errors }, status: 422 if post_errors
     refresh_verification_after_edit(review) if link_changed
     render json: { review: ApkReviewSerializer.new(review.reload, root: false).as_json }
   end
