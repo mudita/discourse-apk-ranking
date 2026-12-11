@@ -11,6 +11,12 @@ plugins:
     default: false
     client: true
     description: "Show Helpful contributions, the opt-in leaderboard of members who chose to take part (page /helpful-contributions, a switch in Settings, a sidebar link)."
+  mudita_status_notifications_enabled:
+    default: false
+    description: "When the team sets a status tag on a topic, send one notification to its voters and to members watching or tracking it."
+  mudita_private_profile_numbers_enabled:
+    default: false
+    description: "Show read time, days visited, topics viewed, posts read, last seen, profile views and invited by only to the member, staff and the marks group."
   helpful_contributions_group:
     default: "leaderboard"
     description: "Self-join group whose members appear on Helpful contributions. Members join and leave it with the switch in Settings."

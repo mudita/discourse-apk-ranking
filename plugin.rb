@@ -173,6 +173,7 @@ after_initialize do
   require_relative "app/jobs/regular/mudita_status_changed"
   on(:topic_tags_changed) do |topic, old_tag_names:, new_tag_names:, user:|
     added = (Array(new_tag_names) - Array(old_tag_names)) & MuditaReports::STATUS.keys
+    next unless SiteSetting.mudita_status_notifications_enabled
     next if added.empty? || topic.archetype != Archetype.default
     Jobs.enqueue(:mudita_status_changed, topic_id: topic.id, tag: added.last, actor_id: user&.id)
   end
@@ -228,6 +229,8 @@ after_initialize do
       shown = object.is_a?(User) ? object : object.try(:user)
       viewer = scope&.user
       # the member, staff, and the Mudita team group, as the Guidelines say
+      # off unless the setting is on: then core decides alone, as before
+      return true unless SiteSetting.mudita_private_profile_numbers_enabled
       !!viewer &&
         (viewer.id == shown&.id || scope.is_staff? ||
           viewer.groups.exists?(name: SiteSetting.sideloaded_apps_marks_group))
