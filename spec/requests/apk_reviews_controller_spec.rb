@@ -608,6 +608,33 @@ describe ApkReviewsController do
     end
   end
 
+  describe "list queries" do
+    def queries_for(path)
+      track_sql_queries { get path }.size.tap { expect(response.status).to eq(200) }
+    end
+
+    def add_app
+      topic = Fabricate(:topic, category: sideloaded_category)
+      apk_review_for_topic(topic)
+      topic.custom_fields["apk_mmd_dedicated"] = "true"
+      topic.save_custom_fields
+      ApkVersion.create!(topic_id: topic.id, user_id: topic.user_id, version: "1.2.3", released_at: Time.current)
+    end
+
+    %w[/sideloaded-apps/catalog.json /sideloaded-apps/reviews.json].each do |path|
+      it "runs the same number of queries for one app and for four on #{path}" do
+        add_app
+        queries_for(path) # warm up
+        one = queries_for(path)
+        3.times { add_app }
+
+        expect(queries_for(path)).to eq(one)
+        key = path.include?("catalog") ? "apps" : "reviews"
+        expect(response.parsed_body[key].size).to eq(4)
+      end
+    end
+  end
+
   describe "version history" do
     let(:topic) { topic_in_sideloaded }
     let!(:review) do

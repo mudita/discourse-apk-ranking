@@ -17,17 +17,24 @@ class ::ApkReviewsController < ::ApplicationController
 
     # only apps whose topic this person may see: not deleted, listed, and not in a private category
     visible = app_reviews(guardian, listed: true)
-    reviews = visible.includes(:topic, :user).offset(page * per_page).limit(per_page)
+    reviews = visible.includes(:topic, :user).offset(page * per_page).limit(per_page).to_a
+    # one query each for the topic fields, the ratings and the histories of the whole page, not one per app
+    # (review, 11 Dec 2026)
+    preload_topic_fields(reviews)
+    ids = reviews.map(&:topic_id)
+    ratings = community_ratings(ids)
+    versions = ApkVersion.where(topic_id: ids).newest_first.group_by(&:topic_id)
 
     render json: {
-      reviews: reviews.map { |r| ApkReviewSerializer.new(r, root: false).as_json },
+      reviews: reviews.map { |r| ApkReviewSerializer.new(r, root: false, ratings: ratings, versions: versions).as_json },
       total_count: visible.count,
     }
   end
 
   # Forum 2.0: every app in one response, for the Community Apps catalogue (list, search, sort and filters run in the browser).
   def catalog
-    reviews = app_reviews(guardian, listed: true).includes(:user, topic: :_custom_fields).to_a
+    reviews = app_reviews(guardian, listed: true).includes(:user, :topic).to_a
+    preload_topic_fields(reviews)
     ids = reviews.map(&:topic_id)
     ratings = community_ratings(ids)
     checks = ApkVerification.where(topic_id: ids).index_by(&:topic_id)
@@ -616,6 +623,13 @@ class ::ApkReviewsController < ::ApplicationController
     topics = Topic.secured(guardian).where(category_id: category.id, archetype: Archetype.default, deleted_at: nil)
     topics = topics.where(visible: true) if listed
     ApkReview.where(topic_id: topics.select(:id))
+  end
+
+  # the topic custom fields the lists read, loaded for all apps in one query
+  LIST_TOPIC_FIELDS = %w[apk_icon_url apk_inkapps_url apk_author_is_developer apk_mmd_dedicated apk_verified_by_mudita apk_verified_at apk_featured].freeze
+
+  def preload_topic_fields(reviews)
+    Topic.preload_custom_fields(reviews.filter_map(&:topic), LIST_TOPIC_FIELDS)
   end
 
   def clear_mudita_check(topic, reason)

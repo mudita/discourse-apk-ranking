@@ -28,17 +28,17 @@ class ::ApkReviewSerializer < ::ApplicationSerializer
              :featured
 
   def inkapps_url
-    object.topic&.custom_fields&.dig("apk_inkapps_url").presence
+    topic_field("apk_inkapps_url").presence
   end
 
   def icon_url
-    url = object.topic&.custom_fields&.dig("apk_icon_url").to_s.strip
+    url = topic_field("apk_icon_url").to_s.strip
     url.presence
   end
 
   # Forum 2.0: newest first, at most ten. Before the first release the current version stands alone.
   def versions
-    rows = ApkVersion.where(topic_id: object.topic_id).newest_first.limit(10).to_a
+    rows = @options[:versions] ? Array(@options[:versions][object.topic_id]).first(10) : ApkVersion.where(topic_id: object.topic_id).newest_first.limit(10).to_a
     current = ApkVersion.plain(object.apk_version)
     list = rows.map { |v| { version: ApkVersion.plain(v.version), changelog: v.changelog, released_at: v.released_at, current: false } }
     # "Current" is the version the review carries (the one on the download button), not simply the newest row.
@@ -52,11 +52,11 @@ class ::ApkReviewSerializer < ::ApplicationSerializer
   end
 
   def verified_by_mudita
-    object.topic&.custom_fields&.dig("apk_verified_by_mudita") == "true"
+    topic_field("apk_verified_by_mudita") == "true"
   end
 
   def featured
-    object.topic&.custom_fields&.dig("apk_featured") == "true"
+    topic_field("apk_featured") == "true"
   end
 
   def username
@@ -72,16 +72,22 @@ class ::ApkReviewSerializer < ::ApplicationSerializer
   end
 
   def author_is_developer
-    object.topic&.custom_fields&.dig("apk_author_is_developer") == "true"
+    topic_field("apk_author_is_developer") == "true"
   end
 
   def mmd_dedicated
-    object.topic&.custom_fields&.dig("apk_mmd_dedicated") == "true"
+    topic_field("apk_mmd_dedicated") == "true"
   end
 
   private
 
+  # a list passes the ratings and the histories of all its apps in (options ratings and versions), and preloads
+  # the topic fields; a preloaded topic answers [] only, so the fields are read with []
+  def topic_field(name)
+    object.topic && object.topic.custom_fields[name]
+  end
+
   def community_data
-    @community_data ||= ApkReview.community_rating_for(object.topic_id)
+    @community_data ||= @options[:ratings] ? @options[:ratings][object.topic_id] : ApkReview.community_rating_for(object.topic_id)
   end
 end
