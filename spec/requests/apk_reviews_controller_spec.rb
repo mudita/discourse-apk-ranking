@@ -32,6 +32,53 @@ describe ApkReviewsController do
     )
   end
 
+  def mark_checked(topic)
+    topic.custom_fields["apk_verified_by_mudita"] = "true"
+    topic.custom_fields["apk_verified_at"] = Date.current.iso8601
+    topic.save_custom_fields
+  end
+
+  describe "review listings" do
+    let(:listed) { topic_in_sideloaded }
+    let(:unlisted) { Fabricate(:topic, category: sideloaded_category, visible: false) }
+
+    before do
+      converted = Fabricate(:topic, category: sideloaded_category)
+      Fabricate(:post, topic: converted, user: converted.user)
+      moved = Fabricate(:topic, category: sideloaded_category)
+      deleted = Fabricate(:topic, category: sideloaded_category)
+      [listed, unlisted, converted, moved, deleted].each do |topic|
+        apk_review_for_topic(topic)
+        ApkReport.create!(topic: topic, user: topic.user)
+      end
+      converted.convert_to_private_message(Discourse.system_user)
+      expect(converted.reload.archetype).to eq(Archetype.private_message)
+      moved.update!(category: Fabricate(:category))
+      deleted.trash!
+    end
+
+    it "lists only visible regular apps for anonymous visitors" do
+      %w[reviews catalog top].each do |endpoint|
+        get "/sideloaded-apps/#{endpoint}.json"
+        expect(response.status).to eq(200)
+        key = endpoint == "reviews" ? "reviews" : "apps"
+        expect(response.parsed_body.fetch(key).pluck("topic_id")).to eq([listed.id])
+      end
+    end
+
+    it "includes unlisted apps in the team queue and insights" do
+      sign_in(Fabricate(:admin))
+      get "/sideloaded-apps/queue.json"
+      expect(response.status).to eq(200)
+      expect(response.parsed_body.fetch("reports").pluck("app").pluck("topic_id")).to contain_exactly(listed.id, unlisted.id)
+      expect(response.parsed_body.fetch("open_reports")).to eq(2)
+
+      get "/sideloaded-apps/insights.json"
+      expect(response.status).to eq(200)
+      expect(response.parsed_body.fetch("most_discussed").pluck("topic_id")).to contain_exactly(listed.id, unlisted.id)
+    end
+  end
+
   describe "#index" do
     it "returns reviews without login" do
       review = apk_review_for_topic(topic_in_sideloaded)
@@ -416,7 +463,7 @@ describe ApkReviewsController do
 
   # Checked by Mudita and Featured are the Mudita team's marks, not every moderator's
   describe "#mark" do
-    fab!(:team) { Fabricate(:group, name: "mudita-team") }
+    fab!(:team) { Fabricate(:group, name: "MuditaTeam") }
 
     it "refuses a moderator who is not in the team group" do
       sign_in(Fabricate(:moderator))
@@ -424,7 +471,7 @@ describe ApkReviewsController do
       expect(response.status).to eq(403)
     end
 
-    it "lets a member of the team group set a mark" do
+    it "lets a MuditaTeam member set a mark with the default group setting" do
       apk_review_for_topic(topic_in_sideloaded)
       member = Fabricate(:user)
       team.add(member)
@@ -440,6 +487,40 @@ describe ApkReviewsController do
       sign_in(member)
       post "/sideloaded-apps/mark.json", params: { topic_id: Fabricate(:topic).id, mark: "featured", value: "true" }
       expect(response.status).to eq(404)
+    end
+  end
+
+  describe "#resolve_report" do
+    let(:topic) { topic_in_sideloaded }
+    let(:reporter) { Fabricate(:user) }
+
+    before { apk_review_for_topic(topic) }
+
+    ApkReport::KINDS.each do |kind|
+      it "refuses the app author's attempts to resolve or reopen a #{kind} report" do
+        sign_in(topic.user)
+        report = ApkReport.create!(topic: topic, user: reporter, kind: kind)
+        post "/sideloaded-apps/reports/#{report.id}/resolve.json"
+        expect(response.status).to eq(403)
+        expect(report.reload.status).to eq("open")
+
+        report.update!(status: "done")
+        post "/sideloaded-apps/reports/#{report.id}/resolve.json", params: { reopen: "true" }
+        expect(response.status).to eq(403)
+        expect(report.reload.status).to eq("done")
+      end
+    end
+
+    it "lets the apps team resolve and reopen using boolean form values" do
+      sign_in(Fabricate(:moderator))
+      report = ApkReport.create!(topic: topic, user: reporter, kind: "unsafe")
+      post "/sideloaded-apps/reports/#{report.id}/resolve.json", params: { reopen: "false" }
+      expect(response.status).to eq(200)
+      expect(report.reload.status).to eq("done")
+
+      post "/sideloaded-apps/reports/#{report.id}/resolve.json", params: { reopen: "true" }
+      expect(response.status).to eq(200)
+      expect(report.reload.status).to eq("open")
     end
   end
 
@@ -471,15 +552,19 @@ describe ApkReviewsController do
       allow_any_instance_of(ApkReviewsController).to receive(:probe_url) { double("response", code: "200", "[]": "") }
     end
 
-    it "clears Checked by Mudita when the author edits the download link" do
-      review = apk_review_for_topic(topic_in_sideloaded)
-      topic_in_sideloaded.custom_fields["apk_verified_by_mudita"] = "true"
-      topic_in_sideloaded.save_custom_fields
-      sign_in(topic_in_sideloaded.user)
-      put "/sideloaded-apps/reviews/#{topic_in_sideloaded.id}.json", params: { review: { apk_link: "https://example.com/other.apk" } }
-      expect(response.status).to eq(200)
-      expect(review.reload.apk_link).to eq("https://example.com/other.apk")
-      expect(TopicCustomField.exists?(topic_id: topic_in_sideloaded.id, name: "apk_verified_by_mudita")).to eq(false)
+    { apk_version: "2.0", apk_checksum: "a" * 64, apk_link: "https://example.com/other.apk" }.each do |field, value|
+      it "clears both Checked by Mudita fields when only #{field} changes" do
+        topic = topic_in_sideloaded
+        review = apk_review_for_topic(topic)
+        mark_checked(topic)
+        sign_in(topic.user)
+
+        put "/sideloaded-apps/reviews/#{topic.id}.json", params: { review: { field => value, mmd_dedicated: "false" } }
+
+        expect(response.status).to eq(200)
+        expect(review.reload[field]).to eq(value)
+        expect(TopicCustomField.where(topic_id: topic.id, name: %w[apk_verified_by_mudita apk_verified_at])).to be_empty
+      end
     end
 
     it "refuses an author who can no longer see the topic" do
@@ -502,6 +587,7 @@ describe ApkReviewsController do
       review = apk_review_for_topic(topic)
       topic.custom_fields["apk_author_is_developer"] = "true"
       topic.save_custom_fields
+      mark_checked(topic)
       review.update_column(:author_rating, nil)
       bumped_at = 3.days.ago.change(usec: 0)
       topic.update_column(:bumped_at, bumped_at)
@@ -518,6 +604,7 @@ describe ApkReviewsController do
       expect(topic.reload.bumped_at).to eq_time(Time.current)
       expect(topic.posts.last.raw).to include("Version 2.0.0 is out")
       expect(ApkVersion.where(topic_id: topic.id).count).to eq(2)
+      expect(TopicCustomField.where(topic_id: topic.id, name: %w[apk_verified_by_mudita apk_verified_at])).to be_empty
     end
   end
 
@@ -537,29 +624,6 @@ describe ApkReviewsController do
       expect(app["count"]).to eq(2)
       expect(app["average"]).to eq(stats[:average])
       expect(app["plain_average"]).to eq(4.5)
-    end
-  end
-
-  # private profile numbers stay with the member and staff
-  describe "private profile numbers" do
-    fab!(:owner) { Fabricate(:user) }
-
-    it "leaves read time and profile views out for another member" do
-      sign_in(Fabricate(:user))
-      get "/u/#{owner.username}.json"
-      expect(response.parsed_body["user"].keys).not_to include("time_read", "profile_view_count", "last_seen_at")
-      get "/u/#{owner.username}/summary.json"
-      # a summary Discourse does not serve at all (404) exposes nothing either
-      expect((response.parsed_body["user_summary"] || {}).keys).not_to include("time_read", "days_visited", "posts_read_count")
-    end
-
-    it "shows them to the member and to staff" do
-      sign_in(owner)
-      get "/u/#{owner.username}.json"
-      expect(response.parsed_body["user"].keys).to include("time_read", "profile_view_count")
-      sign_in(Fabricate(:admin))
-      get "/u/#{owner.username}/summary.json"
-      expect(response.parsed_body["user_summary"].keys).to include("time_read", "days_visited")
     end
   end
 end

@@ -16,7 +16,7 @@ class ::ApkReviewsController < ::ApplicationController
     per_page = 20
 
     # only apps whose topic this person may see: not deleted, listed, and not in a private category
-    visible = ApkReview.joins(:topic).merge(Topic.secured(guardian)).where(topics: { deleted_at: nil, visible: true })
+    visible = app_reviews(guardian, listed: true)
     reviews = visible.includes(:topic, :user).offset(page * per_page).limit(per_page)
 
     render json: {
@@ -27,7 +27,7 @@ class ::ApkReviewsController < ::ApplicationController
 
   # Forum 2.0: every app in one response, for the Community Apps catalogue (list, search, sort and filters run in the browser).
   def catalog
-    reviews = ApkReview.includes(:user, topic: :_custom_fields).joins(:topic).merge(Topic.secured(guardian)).where(topics: { deleted_at: nil, visible: true }).to_a
+    reviews = app_reviews(guardian, listed: true).includes(:user, topic: :_custom_fields).to_a
     ids = reviews.map(&:topic_id)
     ratings = community_ratings(ids)
     checks = ApkVerification.where(topic_id: ids).index_by(&:topic_id)
@@ -100,10 +100,7 @@ class ::ApkReviewsController < ::ApplicationController
       review.update_columns(cols)
       # Forum 2.0: "Checked by Mudita" describes one version, so a new version clears it until the team checks again,
       # and the change is written to the staff action log
-      TopicCustomField.where(topic_id: review.topic_id, name: "apk_verified_at").delete_all
-      if TopicCustomField.where(topic_id: review.topic_id, name: "apk_verified_by_mudita", value: "true").delete_all > 0
-        StaffActionLogger.new(current_user).log_custom("apk_check_cleared", topic_id: review.topic_id, details: "Version #{version}: Checked by Mudita cleared until the team checks again")
-      end
+      clear_mudita_check(review.topic, "Version #{version}")
       PostCreator.create!(current_user, topic_id: review.topic_id, raw: "**Version #{version} is out.**\n\n#{changelog}", skip_validations: true)
     end
     refresh_verification_after_edit(review) if link_changed
@@ -118,7 +115,7 @@ class ::ApkReviewsController < ::ApplicationController
     category = Category.find_by(slug: SiteSetting.sideloaded_apps_category_slug)
     pending = category ? ReviewableQueuedPost.pending.where(category_id: category.id).count : 0
     # only apps this person can see: an app moved into a private category stays out
-    reviews = ApkReview.includes(:topic, :user).joins(:topic).where(topics: { deleted_at: nil }).where(topic_id: Topic.secured(guardian).select(:id)).to_a
+    reviews = app_reviews(guardian).includes(:topic, :user).to_a
     by_topic = reviews.index_by(&:topic_id)
     app = ->(r) { r && { topic_id: r.topic_id, name: r.app_name, url: r.topic.relative_url, username: r.user&.username, version: r.apk_version.to_s.sub(/\A[vV]/, "") } }
     reports = ApkReport.includes(:user).where(topic_id: by_topic.keys).open_first.limit(50).map do |rep|
@@ -132,7 +129,7 @@ class ::ApkReviewsController < ::ApplicationController
       pending: pending,
       review_url: category ? "/review?category_id=#{category.id}&status=pending" : "/review",
       reports: reports,
-      open_reports: ApkReport.where(status: "open").count,
+      open_reports: ApkReport.where(topic_id: by_topic.keys, status: "open").count,
       broken: broken,
       stale: stale,
       duplicates: duplicates,
@@ -140,20 +137,17 @@ class ::ApkReviewsController < ::ApplicationController
   end
 
   def resolve_report
-    raise Discourse::InvalidAccess unless current_user
+    raise Discourse::InvalidAccess unless ::DiscourseApkRanking.apps_team?(current_user)
     rep = ApkReport.find(params[:id])
-    review = ApkReview.find_by(topic_id: rep.topic_id)
-    unless ::DiscourseApkRanking.apps_team?(current_user) || review&.user_id == current_user.id
-      raise Discourse::InvalidAccess
-    end
-    rep.update!(status: params[:reopen] ? "open" : "done", resolved_by_id: current_user.id, resolved_at: Time.current)
+    reopen = ActiveModel::Type::Boolean.new.cast(params[:reopen])
+    rep.update!(status: reopen ? "open" : "done", resolved_by_id: current_user.id, resolved_at: Time.current)
     render json: { success: true, status: rep.status }
   end
 
   # Forum 2.0: numbers for Mudita's product team, without counting by hand.
   def insights
     raise Discourse::InvalidAccess unless ::DiscourseApkRanking.apps_team?(current_user)
-    reviews = ApkReview.includes(:topic, :user).joins(:topic).where(topics: { deleted_at: nil }).where(topic_id: Topic.secured(guardian).select(:id)).to_a
+    reviews = app_reviews(guardian).includes(:topic, :user).to_a
     ratings = community_ratings(reviews.map(&:topic_id))
     cf = TopicCustomField.where(topic_id: reviews.map(&:topic_id), name: %w[apk_mmd_dedicated apk_author_is_developer]).pluck(:topic_id, :name, :value).group_by(&:first)
     flag = ->(r, n) { (cf[r.topic_id] || []).any? { |_, name, v| name == n && v == "true" } }
@@ -204,7 +198,7 @@ class ::ApkReviewsController < ::ApplicationController
   # weighted score first, then the number of ratings.
   def top
     # only apps this person may see, as in index and catalog
-    reviews = ApkReview.joins(:topic).merge(Topic.secured(guardian)).where(topics: { deleted_at: nil, visible: true }).to_a
+    reviews = app_reviews(guardian, listed: true).to_a
     ratings = community_ratings(reviews.map(&:topic_id))
     best = reviews.sort_by { |r| [-ratings[r.topic_id][:average], -ratings[r.topic_id][:count]] }.first(5)
     render json: { apps: best.map { |r| { topic_id: r.topic_id, name: r.app_name, average: ratings[r.topic_id][:average], plain_average: ratings[r.topic_id][:plain_average], count: ratings[r.topic_id][:count] } } }
@@ -286,14 +280,11 @@ class ::ApkReviewsController < ::ApplicationController
       # a new version or download through the edit form clears "Checked by Mudita" too, as a release does, and the old
       # file's checksum goes with the old link
       link_changed = old_attrs["apk_link"] != review.apk_link
-      if link_changed || old_attrs["apk_version"] != review.apk_version
+      if link_changed || new_version
         if link_changed && review.has_attribute?(:apk_checksum) && review.apk_checksum == old_attrs["apk_checksum"]
           review.update_column(:apk_checksum, nil)
         end
-        TopicCustomField.where(topic_id: review.topic_id, name: "apk_verified_at").delete_all
-        if TopicCustomField.where(topic_id: review.topic_id, name: "apk_verified_by_mudita", value: "true").delete_all > 0
-          StaffActionLogger.new(current_user).log_custom("apk_check_cleared", topic_id: review.topic_id, details: "Edited version or download: Checked by Mudita cleared until the team checks again")
-        end
+        clear_mudita_check(review.topic, "Edited version or download")
       end
       update_topic_icon_url(review.topic, icon_url_param)
       update_topic_mmd_dedicated(review.topic, mmd_dedicated_param)
@@ -606,6 +597,24 @@ class ::ApkReviewsController < ::ApplicationController
   end
 
   private
+
+  def app_reviews(guardian, listed: false)
+    category = ::DiscourseApkRanking.apps_category
+    return ApkReview.none unless category
+
+    topics = Topic.secured(guardian).where(category_id: category.id, archetype: Archetype.default, deleted_at: nil)
+    topics = topics.where(visible: true) if listed
+    ApkReview.where(topic_id: topics.select(:id))
+  end
+
+  def clear_mudita_check(topic, reason)
+    verified = topic.custom_fields.delete("apk_verified_by_mudita")
+    topic.custom_fields.delete("apk_verified_at")
+    topic.save_custom_fields
+    if verified == "true"
+      StaffActionLogger.new(current_user).log_custom("apk_check_cleared", topic_id: topic.id, details: "#{reason}: Checked by Mudita cleared until the team checks again")
+    end
+  end
 
   # One ratings calculation for every endpoint: the query the apps list shows and sorts by.
   # :average is the weighted score, :plain_average the plain mean; an app nobody rated gets zeros.

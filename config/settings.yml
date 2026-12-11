@@ -8,7 +8,7 @@ plugins:
     client: true
     description: "Slug of the category used for the Kompakt App Ranking (must match the category you create)"
   sideloaded_apps_marks_group:
-    default: "mudita-team"
+    default: "MuditaTeam"
     client: true
     description: "Group whose members (with admins) may set Checked by Mudita and Team pick on apps. Moderators who are not in it cannot."
   sideloaded_apps_ranking_confidence_votes:
