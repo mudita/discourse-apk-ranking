@@ -96,9 +96,26 @@ after_initialize do
       Category.find_by(slug: SiteSetting.sideloaded_apps_category_slug)
     end
 
+    # Staff, plus the groups that moderate the apps category while core's enable_category_group_moderation is on.
+    # This runs for the current user on every page load, so it must not cost a query: the moderating group ids
+    # are cached (cleared when a moderation group changes), and the member's own group ids are the ones core has
+    # already loaded for the request (review, 11 Dec 2026).
     def self.apps_team?(user)
       return false unless user
-      user.staff? || Guardian.new(user).is_category_group_moderator?(apps_category)
+      return true if user.staff?
+      return false unless SiteSetting.enable_category_group_moderation
+      ids = apps_moderation_group_ids
+      ids.present? && user.in_any_groups?(ids)
+    end
+
+    def self.moderation_groups_cache_key
+      "apk_ranking_moderation_groups_#{SiteSetting.sideloaded_apps_category_slug}"
+    end
+
+    def self.apps_moderation_group_ids
+      Discourse.cache.fetch(moderation_groups_cache_key, expires_in: 5.minutes) do
+        CategoryModerationGroup.joins(:category).where(categories: { slug: SiteSetting.sideloaded_apps_category_slug }).pluck(:group_id)
+      end
     end
 
     # Checked by Mudita and Featured are the Mudita team's marks: admins and the marks group only, not
@@ -139,18 +156,19 @@ after_initialize do
       )
     end
 
+    # the category's moderating groups get report messages only while category group moderation is switched on
     def self.apps_moderator_usernames
-      cat = apps_category
-      return [] unless cat
-      ids = CategoryModerationGroup.where(category_id: cat.id).pluck(:group_id)
-      ids << cat.reviewable_by_group_id if cat.respond_to?(:reviewable_by_group_id) && cat.reviewable_by_group_id
-      User.joins(:group_users).where(group_users: { group_id: ids.compact.uniq }).human_users.distinct.pluck(:username)
+      return [] unless SiteSetting.enable_category_group_moderation
+      ids = apps_moderation_group_ids
+      return [] if ids.empty?
+      User.joins(:group_users).where(group_users: { group_id: ids }).human_users.distinct.pluck(:username)
     rescue StandardError
       []
     end
   end
 
   add_to_serializer(:current_user, :apps_team) { ::DiscourseApkRanking.apps_team?(object) }
+  add_model_callback(CategoryModerationGroup, :after_commit) { Discourse.cache.delete(::DiscourseApkRanking.moderation_groups_cache_key) }
   require Rails.root.join("app/models/topic_list.rb").to_s
   TopicList.preloaded_custom_fields << "apk_author_is_developer"
   TopicList.preloaded_custom_fields << "apk_icon_url"

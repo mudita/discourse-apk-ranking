@@ -662,6 +662,63 @@ describe ApkReviewsController do
     end
   end
 
+  describe "category moderators" do
+    fab!(:mods) { Fabricate(:group) }
+    fab!(:moderator) { Fabricate(:user, refresh_auto_groups: true) }
+
+    before do
+      mods.add(moderator)
+      Fabricate(:category_moderation_group, category: sideloaded_category, group: mods)
+    end
+
+    def current_user_queries
+      track_sql_queries { get "/session/current.json" }.size.tap { expect(response.status).to eq(200) }
+    end
+
+    it "count as the apps team only while category group moderation is on" do
+      SiteSetting.enable_category_group_moderation = true
+      expect(::DiscourseApkRanking.apps_team?(moderator)).to eq(true)
+      expect(::DiscourseApkRanking.apps_moderator_usernames).to eq([moderator.username])
+
+      SiteSetting.enable_category_group_moderation = false
+      expect(::DiscourseApkRanking.apps_team?(moderator)).to eq(false)
+      expect(::DiscourseApkRanking.apps_moderator_usernames).to eq([])
+    end
+
+    it "sends a report to them only while category group moderation is on" do
+      topic = topic_in_sideloaded
+      apk_review_for_topic(topic)
+      SiteSetting.enable_category_group_moderation = false
+      sign_in(Fabricate(:user, refresh_auto_groups: true))
+
+      post "/sideloaded-apps/report-outdated.json",
+           params: { topic_id: topic.id, message: "The Play Store shows version 7.0, but this review lists 6.45." }
+
+      expect(response.status).to eq(200)
+      expect(Topic.private_messages.last.allowed_users).not_to include(moderator)
+    end
+
+    it "notices a moderation group added or removed at once" do
+      SiteSetting.enable_category_group_moderation = true
+      expect(::DiscourseApkRanking.apps_team?(moderator)).to eq(true)
+      CategoryModerationGroup.where(category_id: sideloaded_category.id).destroy_all
+      expect(::DiscourseApkRanking.apps_team?(moderator)).to eq(false)
+    end
+
+    [true, false].each do |moderation|
+      it "adds no query to the current user's page data with category group moderation #{moderation ? "on" : "off"}" do
+        SiteSetting.enable_category_group_moderation = moderation
+        sign_in(moderator)
+        current_user_queries # warm up
+        with_flag = current_user_queries
+        expect(response.parsed_body["current_user"]["apps_team"]).to eq(moderation)
+
+        allow(::DiscourseApkRanking).to receive(:apps_team?).and_return(false)
+        expect(current_user_queries).to eq(with_flag)
+      end
+    end
+  end
+
   # the team queue lists only apps the viewer can see
   describe "#queue" do
     it "leaves out an app moved into a private category the moderator cannot see" do
