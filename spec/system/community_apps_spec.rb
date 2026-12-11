@@ -78,7 +78,94 @@ describe "Community Apps", type: :system do
     expect(page).to have_no_css(row(calculator))
   end
 
-  it "links apps marked as available in InkApps from the title cell" do
+  it "gives every app badge its own column so rows line up" do
+    dev_app = app_topic("Dev App", app_category: "tools")
+    dev_app.custom_fields["apk_author_is_developer"] = "true"
+    dev_app.custom_fields["apk_mmd_dedicated"] = "true"
+    dev_app.save_custom_fields
+    plain = app_topic("Plain App")
+
+    visit("/c/#{category.slug}/#{category.id}")
+
+    expect(page).to have_css("#{row(dev_app)} td.sideloaded-col--category", text: "Tools")
+    columns = all("#{row(dev_app)} td").map { |td| td[:class][/sideloaded-col--\w+|main-link/] }
+    expect(columns.compact.first(6)).to eq(
+      %w[
+        sideloaded-col--category
+        sideloaded-col--icon
+        main-link
+        sideloaded-col--inkapps
+        sideloaded-col--mmd
+        sideloaded-col--dev
+      ],
+    )
+    pill_size =
+      page.evaluate_script(
+        "(() => { const b = document.querySelector(\"#{row(dev_app)} .sideloaded-app-category-badge\").getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; })()",
+      )
+    expect(pill_size).to eq([130, 25])
+    expect(page).to have_css("#{row(dev_app)} td.sideloaded-col--mmd .sideloaded-mmd-badge")
+    expect(page).to have_css("#{row(dev_app)} td.sideloaded-col--dev .sideloaded-dev-badge")
+    expect(page).to have_css("#{row(plain)} td.sideloaded-col--dev")
+    expect(page).to have_no_css("#{row(plain)} .sideloaded-dev-badge")
+    expect(page).to have_no_css("#{row(plain)} .main-link .sideloaded-app-category-badge")
+  end
+
+  it "lays a mobile row out as icon, title, then the badge row", mobile: true do
+    app = app_topic("Mobile App", app_category: "tools")
+    app.custom_fields["apk_icon_url"] = "/images/discourse-logo-sketch-small.png"
+    app.custom_fields["apk_mmd_dedicated"] = "true"
+    app.custom_fields["apk_author_is_developer"] = "true"
+    app.custom_fields["apk_inkapps_url"] = INKAPPS_URL
+    app.save_custom_fields
+    no_icon = app_topic("No Icon App")
+    no_icon.custom_fields["apk_author_is_developer"] = "true"
+    no_icon.save_custom_fields
+
+    visit("/c/#{category.slug}/#{category.id}")
+
+    badges = "#{row(app)} .main-link .sideloaded-mobile-badges"
+    expect(page).to have_css("#{badges} .sideloaded-app-category-badge", text: "Tools")
+    expect(all("#{badges} > *").map { |el| el[:class] }).to eq(
+      [
+        "sideloaded-app-category-badge",
+        "sideloaded-inkapps-badge",
+        "sideloaded-mmd-badge sideloaded-topic-list-mmd-badge",
+        "sideloaded-dev-badge",
+      ],
+    )
+
+    geometry = page.evaluate_script(<<~JS)
+        (() => {
+          const box = (row, sel) => document.querySelector(`${row} ${sel}`).getBoundingClientRect();
+          const middle = (r) => Math.round(r.top + r.height / 2);
+          const app = #{row(app).to_json};
+          const pill = box(app, ".sideloaded-app-category-badge");
+          return {
+            pill: [Math.round(pill.width), Math.round(pill.height)],
+            pill_to_inkapps: Math.round(box(app, ".sideloaded-inkapps-badge").left - pill.right),
+            icon_vs_count: Math.abs(middle(box(app, ".pull-left")) - middle(box(app, ".pull-right"))),
+            pill_vs_dev: Math.abs(middle(pill) - middle(box(app, ".sideloaded-dev-badge"))),
+            no_icon_pill_to_dev: Math.round(
+              box(#{row(no_icon).to_json}, ".sideloaded-dev-badge").left -
+                box(#{row(no_icon).to_json}, ".sideloaded-app-category-badge").right,
+            ),
+          };
+        })()
+      JS
+    expect(geometry["pill"]).to eq([118, 22])
+    expect(geometry["pill_to_inkapps"]).to eq(6)
+    expect(geometry["no_icon_pill_to_dev"]).to eq(6)
+    expect(geometry["icon_vs_count"]).to be <= 2
+    expect(geometry["pill_vs_dev"]).to be <= 2
+
+    expect(page).to have_css("#{row(app)} .pull-left img.sideloaded-topic-list-icon")
+    expect(page).to have_no_css("#{row(app)} .pull-left img.avatar")
+    expect(page).to have_css("#{row(no_icon)} .pull-left .sideloaded-topic-list-icon-blank")
+    expect(page).to have_no_css("#{row(no_icon)} .pull-left img")
+  end
+
+  it "links apps marked as available in InkApps from their own column" do
     marked = app_topic("Marked App")
     marked.custom_fields["apk_inkapps_url"] = INKAPPS_URL
     marked.save_custom_fields
@@ -87,9 +174,42 @@ describe "Community Apps", type: :system do
     visit("/c/#{category.slug}/#{category.id}")
 
     expect(page).to have_css(
-      "#{row(marked)} a.sideloaded-inkapps-badge[href='#{INKAPPS_URL}']",
+      "#{row(marked)} td.sideloaded-col--inkapps a.sideloaded-inkapps-badge[href='#{INKAPPS_URL}']",
     )
+    expect(page).to have_css("#{row(plain)} td.sideloaded-col--inkapps")
     expect(page).to have_no_css("#{row(plain)} .sideloaded-inkapps-badge")
+  end
+
+  context "with the compact list layout on" do
+    before { SiteSetting.sideloaded_apps_compact_list_layout = true }
+
+    it "puts the category and the badges in the title cell and adds no badge columns" do
+      dev_app = app_topic("Dev App", app_category: "tools")
+      dev_app.custom_fields["apk_author_is_developer"] = "true"
+      dev_app.custom_fields["apk_mmd_dedicated"] = "true"
+      dev_app.save_custom_fields
+
+      visit("/c/#{category.slug}/#{category.id}")
+
+      expect(page).to have_css("#{row(dev_app)} .main-link .sideloaded-app-category-badge", text: "Tools")
+      expect(page).to have_css("#{row(dev_app)} .main-link .sideloaded-mmd-badge")
+      expect(page).to have_css("#{row(dev_app)} .main-link .sideloaded-dev-badge")
+      expect(page).to have_no_css("td.sideloaded-col")
+    end
+
+    it "links apps marked as available in InkApps from the title cell" do
+      marked = app_topic("Marked App")
+      marked.custom_fields["apk_inkapps_url"] = INKAPPS_URL
+      marked.save_custom_fields
+      plain = app_topic("Plain App")
+
+      visit("/c/#{category.slug}/#{category.id}")
+
+      expect(page).to have_css(
+        "#{row(marked)} a.sideloaded-inkapps-badge[href='#{INKAPPS_URL}']",
+      )
+      expect(page).to have_no_css("#{row(plain)} .sideloaded-inkapps-badge")
+    end
   end
 
   it "lets Mudita staff mark an app from its review and keeps the field from members" do

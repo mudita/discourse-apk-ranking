@@ -11,6 +11,10 @@ plugins:
     default: "MuditaTeam"
     client: true
     description: "Group whose members (with admins) may set Checked by Mudita and Team pick on apps. Moderators who are not in it cannot."
+  sideloaded_apps_compact_list_layout:
+    default: false
+    client: true
+    description: "App list: show the category, the icon and the badges inside the title cell. Off keeps a separate column for each (the default layout)."
   sideloaded_apps_ranking_confidence_votes:
     default: 5
     min: 0
