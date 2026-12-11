@@ -583,19 +583,35 @@ class ::ApkReviewsController < ::ApplicationController
 
     return render json: { error: I18n.t("sideloaded_apps.report_outdated.no_recipients") }, status: 422 if usernames.empty?
 
-    # Forum 2.0: keep the report as a list item with a status (the message still goes out)
+    # One open report per member and app, and 5 reports an hour (review, 11 Dec 2026)
+    if ApkReport.exists?(topic_id: review.topic_id, user_id: current_user.id, status: "open")
+      return render json: { error: I18n.t("sideloaded_apps.report_outdated.already_reported") }, status: 422
+    end
+    RateLimiter.new(current_user, "apk_report", 5, 1.hour).performed!
+
+    # Forum 2.0: the report is kept as a list item with a status, for the team's queue
     ApkReport.create!(topic_id: review.topic_id, user_id: current_user.id, kind: "outdated", note: user_note)
 
-    PostCreator.create!(
-      current_user,
-      title: I18n.t("sideloaded_apps.report_outdated.pm_title", app_name: app_name),
-      raw: raw,
-      archetype: Archetype.private_message,
-      target_usernames: usernames.join(","),
-      skip_validations: true,
-    )
+    # The message to the author and the moderators is the reporter's own private message, so core decides
+    # whether this member may send it (trust level, daily limits, watched words). When core says no, the
+    # report still stands in the queue and no message goes out.
+    message_sent =
+      begin
+        creator =
+          PostCreator.new(
+            current_user,
+            title: I18n.t("sideloaded_apps.report_outdated.pm_title", app_name: app_name),
+            raw: raw,
+            archetype: Archetype.private_message,
+            target_usernames: usernames.join(","),
+          )
+        creator.create
+        creator.errors.blank?
+      rescue RateLimiter::LimitExceeded
+        false
+      end
 
-    render json: { success: true }
+    render json: { success: true, message_sent: message_sent }
   end
 
   def update_inkapps

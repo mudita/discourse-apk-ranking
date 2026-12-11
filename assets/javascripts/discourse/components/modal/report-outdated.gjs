@@ -76,6 +76,7 @@ export default class ReportOutdatedModal extends Component {
     } catch (e) {
       this.validationError =
         e.jqXHR?.responseJSON?.error ||
+        e.jqXHR?.responseJSON?.errors?.join(" ") ||
         e.message ||
         i18n("sideloaded_apps.errors.unauthorized");
     } finally {

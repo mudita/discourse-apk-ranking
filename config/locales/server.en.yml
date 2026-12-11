@@ -14,4 +14,5 @@ en:
         Please check and update the review if needed.
       cannot_report_own: "You cannot report your own review"
       no_recipients: "No recipients"
+      already_reported: "You already reported this app. The team has your report."
       min_length: "Minimum %{count} characters required"

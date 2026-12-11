@@ -240,7 +240,7 @@ describe ApkReviewsController do
       author = Fabricate(:user)
       topic = Fabricate(:topic, category: sideloaded_category, user: author)
       review = apk_review_for_topic(topic)
-      reporter = Fabricate(:user)
+      reporter = Fabricate(:user, refresh_auto_groups: true)
 
       sign_in(reporter)
 
@@ -252,6 +252,57 @@ describe ApkReviewsController do
 
       expect(response.status).to eq(200)
       expect(response.parsed_body["success"]).to eq(true)
+      expect(response.parsed_body["message_sent"]).to eq(true)
+      expect(Topic.private_messages.where(user_id: reporter.id).count).to eq(1)
+      expect(ApkReport.where(topic_id: topic.id, user_id: reporter.id, status: "open").count).to eq(1)
+    end
+
+    def report(topic)
+      post "/sideloaded-apps/report-outdated.json",
+           params: { topic_id: topic.id, message: "The Play Store shows version 7.0, but this review lists 6.45." }
+    end
+
+    it "keeps the report but sends no message when core does not let the member send messages" do
+      topic = topic_in_sideloaded
+      apk_review_for_topic(topic)
+      reporter = Fabricate(:user, trust_level: TrustLevel[0], refresh_auto_groups: true)
+      expect(Guardian.new(reporter).can_send_private_messages?).to eq(false)
+      sign_in(reporter)
+
+      report(topic)
+
+      expect(response.status).to eq(200)
+      expect(response.parsed_body["message_sent"]).to eq(false)
+      expect(Topic.private_messages.where(user_id: reporter.id)).to be_empty
+      expect(ApkReport.where(topic_id: topic.id, user_id: reporter.id).count).to eq(1)
+    end
+
+    it "takes one open report per member and app" do
+      topic = topic_in_sideloaded
+      apk_review_for_topic(topic)
+      sign_in(Fabricate(:user, refresh_auto_groups: true))
+
+      report(topic)
+      report(topic)
+
+      expect(response.status).to eq(422)
+      expect(response.parsed_body["error"]).to include("already reported")
+      expect(ApkReport.where(topic_id: topic.id).count).to eq(1)
+      expect(Topic.private_messages.count).to eq(1)
+    end
+
+    it "limits reports to 5 an hour" do
+      topics = 6.times.map { Fabricate(:topic, category: sideloaded_category).tap { |t| apk_review_for_topic(t) } }
+      sign_in(Fabricate(:user, refresh_auto_groups: true))
+      RateLimiter.enable
+
+      topics.each { |topic| report(topic) }
+
+      expect(response.status).to eq(429)
+      expect(response.headers["Retry-After"]).to be_present
+      expect(ApkReport.count).to eq(5)
+    ensure
+      RateLimiter.disable
     end
   end
 
