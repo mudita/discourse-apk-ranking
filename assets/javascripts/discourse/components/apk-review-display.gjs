@@ -10,6 +10,7 @@ import { htmlSafe } from "@ember/template";
 import PickFilesButton from "discourse/components/pick-files-button";
 import { ajax } from "discourse/lib/ajax";
 import { popupAjaxError } from "discourse/lib/ajax-error";
+import getURL from "discourse/lib/get-url";
 import { escapeExpression } from "discourse/lib/utilities";
 import UppyUpload from "discourse/lib/uppy/uppy-upload";
 import { eq } from "discourse/truth-helpers";
@@ -191,6 +192,12 @@ export default class ApkReviewDisplay extends Component {
     } catch {
       return "";
     }
+  }
+
+  // the help topic is linked by id (a site setting): a link by slug alone breaks when the title changes
+  get installHelpUrl() {
+    const id = this.siteSettings.sideloaded_apps_install_help_topic_id;
+    return id > 0 ? getURL(`/t/${id}`) : null;
   }
 
   get updatedOn() {
@@ -1176,7 +1183,9 @@ export default class ApkReviewDisplay extends Component {
 
             <p class="sideloaded-review-display__source">
               {{#if this.sourceHost}}{{i18n "sideloaded_apps.source.from" host=this.sourceHost}}{{/if}}{{#if this.updatedOn}} · {{i18n "sideloaded_apps.source.updated" date=this.updatedOn}}{{/if}}
-              · <a href="/t/kompakt-community-app-ranking-faq">{{i18n "sideloaded_apps.source.install_help"}}</a>
+              {{#if this.installHelpUrl}}
+                · <a href={{this.installHelpUrl}}>{{i18n "sideloaded_apps.source.install_help"}}</a>
+              {{/if}}
             </p>
             <div class="sideloaded-review-display__download-meta">
               {{#if this.review.apk_checksum}}

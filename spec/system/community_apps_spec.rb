@@ -253,6 +253,21 @@ describe "Community Apps", type: :system do
     expect(app.reload.custom_fields["apk_verified_by_mudita"]).to eq("true")
   end
 
+  it "links the install help topic by id, and not at all while the setting is 0" do
+    app = app_topic("Linked App")
+    help = Fabricate(:topic, title: "How to install apps on your Kompakt")
+    Fabricate(:post, topic: help)
+
+    visit(app.relative_url)
+    expect(page).to have_css(".sideloaded-review-display__source")
+    expect(page).to have_no_css(".sideloaded-review-display__source a")
+
+    SiteSetting.sideloaded_apps_install_help_topic_id = help.id
+    visit(app.relative_url)
+    find(".sideloaded-review-display__source a[href='/t/#{help.id}']").click
+    expect(page).to have_css("h1", text: "How to install apps on your Kompakt")
+  end
+
   it "labels recently updated apps until the label window passes" do
     SiteSetting.sideloaded_apps_updated_badge_days = 14
     fresh = app_topic("Fresh Release")

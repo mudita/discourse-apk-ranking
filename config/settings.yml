@@ -15,6 +15,11 @@ plugins:
     default: false
     client: true
     description: "App list: show the category, the icon and the badges inside the title cell. Off keeps a separate column for each (the default layout)."
+  sideloaded_apps_install_help_topic_id:
+    default: 0
+    min: 0
+    client: true
+    description: "Id of the topic that explains how to install an app on the Kompakt. App pages link to it by id, so the link survives a new title. 0 hides the link."
   sideloaded_apps_ranking_confidence_votes:
     default: 5
     min: 0
