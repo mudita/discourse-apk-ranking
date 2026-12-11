@@ -608,6 +608,44 @@ describe ApkReviewsController do
     end
   end
 
+  describe "download link check" do
+    let(:topic) { topic_in_sideloaded }
+    let!(:review) do
+      Fabricate(:post, topic: topic, user: topic.user)
+      apk_review_for_topic(topic)
+    end
+
+    before do
+      allow_any_instance_of(ApkReviewsController).to receive(:probe_url) { double("response", code: "200", "[]": "") }
+      sign_in(topic.user)
+    end
+
+    ["notes https://example.com/a.apk", "javascript:alert(1)//https://example.com/a.apk", "https://"].each do |bad|
+      it "refuses #{bad.inspect} in a release and in an edit" do
+        post "/sideloaded-apps/release.json", params: { topic_id: topic.id, version: "2.0", changelog: "Faster start", apk_link: bad }
+        expect(response.status).to eq(422)
+
+        put "/sideloaded-apps/reviews/#{topic.id}.json", params: { review: { apk_link: bad } }
+        expect(response.status).to eq(422)
+
+        expect(review.reload.apk_link).to eq("https://example.com/app.apk")
+        expect(ApkVersion.where(topic_id: topic.id)).to be_empty
+      end
+    end
+
+    it "accepts a full address" do
+      post "/sideloaded-apps/release.json", params: { topic_id: topic.id, version: "2.0", changelog: "Faster start", apk_link: "https://example.com/releases/a.apk?x=1" }
+      expect(response.status).to eq(200)
+      expect(review.reload.apk_link).to eq("https://example.com/releases/a.apk?x=1")
+    end
+
+    it "still saves other fields of a review whose old link would not pass today" do
+      review.update_column(:apk_link, "see https://example.com/a.apk")
+      put "/sideloaded-apps/reviews/#{topic.id}.json", params: { review: { app_description: "A rewritten description, long enough." } }
+      expect(response.status).to eq(200)
+    end
+  end
+
   describe "list queries" do
     def queries_for(path)
       track_sql_queries { get path }.size.tap { expect(response.status).to eq(200) }

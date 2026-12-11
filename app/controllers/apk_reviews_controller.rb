@@ -90,7 +90,7 @@ class ::ApkReviewsController < ::ApplicationController
     link = params[:apk_link].to_s.strip.presence || review.apk_link
     return render json: { errors: ["Version is required"] }, status: 422 if version.blank?
     return render json: { errors: ["Say what changed"] }, status: 422 if changelog.length < 3
-    unless link =~ URI::DEFAULT_PARSER.make_regexp(%w[https http])
+    unless ApkReview.download_link?(link)
       return render json: { errors: ["Enter a full download link, starting with https:// or http://"] }, status: 422
     end
     link_changed = link != review.apk_link
