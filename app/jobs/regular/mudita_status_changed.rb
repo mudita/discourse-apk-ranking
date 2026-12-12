@@ -24,25 +24,26 @@ module Jobs
       muted = TopicUser.where(topic_id: topic.id, notification_level: TopicUser.notification_levels[:muted]).pluck(:user_id)
       ids = ids.uniq - muted - [args[:actor_id]]
       data = { message: "mudita.status_changed", display_username: "Status: #{label}", topic_title: topic.title }.to_json
-      Notification
-        .where(user_id: ids, topic_id: topic.id, notification_type: Notification.types[:custom], read: false)
-        .where("data::jsonb @> ?", { message: "mudita.status_changed" }.to_json)
-        .delete_all
       User
         .where(id: ids)
         .human_users
         .find_each do |u|
           # someone who follows a topic they can no longer see (moved to a private category, made private) gets nothing
           next unless Guardian.new(u).can_see?(topic)
-          Notification.create!(
-            notification_type: Notification.types[:custom],
-            user_id: u.id,
-            topic_id: topic.id,
-            post_number: 1,
-            data: data,
-          )
-        rescue StandardError => e
-          Rails.logger.warn("mudita_status_changed: topic #{topic.id}, user #{u.id}: #{e.message}")
+          # old unread notice out and new one in together: if creating fails, the member keeps the old one
+          Notification.transaction do
+            Notification
+              .where(user_id: u.id, topic_id: topic.id, notification_type: Notification.types[:custom], read: false)
+              .where("data::jsonb @> ?", { message: "mudita.status_changed" }.to_json)
+              .delete_all
+            Notification.create!(
+              notification_type: Notification.types[:custom],
+              user_id: u.id,
+              topic_id: topic.id,
+              post_number: 1,
+              data: data,
+            )
+          end
         end
     end
   end

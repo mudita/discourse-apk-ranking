@@ -23,6 +23,7 @@ module MuditaReports
 
   def self.register
     Report.add_report("mudita_waiting_first_reply") do |report|
+      next unless SiteSetting.sideloaded_apps_ranking_enabled
       report.modes = [Report::MODES[:table]]
       report.dates_filtering = true
       report.labels = [
@@ -38,18 +39,20 @@ module MuditaReports
     end
 
     Report.add_report("mudita_help_health") do |report|
+      next unless SiteSetting.sideloaded_apps_ranking_enabled
       report.modes = [Report::MODES[:table]]
       report.dates_filtering = true
       report.labels = %i[topics replied solved solved_percent me_too].map { |k| { type: :number, property: k, title: MuditaReports.t("mudita_help_health.labels.#{k}") } }
       help = Category.find_by(slug: "help")
       ids = help ? MuditaReports.public_topics.where(category_id: help.id, created_at: report.start_date..report.end_date).pluck(:id) : []
       solved = defined?(DiscourseSolved::SolvedTopic) ? DiscourseSolved::SolvedTopic.where(topic_id: ids).count : 0
-      me_too = (DiscourseSolved::SharedIssue.where(topic_id: ids).count rescue 0)
+      me_too = defined?(DiscourseSolved::SharedIssue) ? DiscourseSolved::SharedIssue.where(topic_id: ids).count : 0
       replied = Topic.where(id: ids).where(MuditaReports::REPLIED_SQL).count
       report.data = [{ topics: ids.size, replied: replied, solved: solved, solved_percent: ids.empty? ? 0 : (100.0 * solved / ids.size).round, me_too: me_too }]
     end
 
     Report.add_report("mudita_issues_by_status") do |report|
+      next unless SiteSetting.sideloaded_apps_ranking_enabled
       report.modes = [Report::MODES[:table]]
       # today's state, not a date range
       report.dates_filtering = false
@@ -62,12 +65,13 @@ module MuditaReports
       report.data = STATUS.map do |tag, name|
         # only Issues and requests, where the statuses belong
         tids = issues ? MuditaReports.public_topics.where(category_id: issues.id).joins(:tags).where(tags: { name: tag }).pluck(:id) : []
-        votes = (DiscourseTopicVoting::TopicVoteCount.where(topic_id: tids).sum(:votes_count) rescue 0)
+        votes = defined?(DiscourseTopicVoting::TopicVoteCount) ? DiscourseTopicVoting::TopicVoteCount.where(topic_id: tids).sum(:votes_count) : 0
         { status: name, topics: tids.size, votes: votes }
       end
     end
 
     Report.add_report("mudita_devices") do |report|
+      next unless SiteSetting.sideloaded_apps_ranking_enabled
       report.modes = [Report::MODES[:table]]
       report.dates_filtering = false
       report.labels = [
@@ -83,11 +87,14 @@ module MuditaReports
         tg = Tag.find_by(name: tag)
         following = tg ? TagUser.where(tag_id: tg.id).where("notification_level > 1").count : 0
         own = field ? UserCustomField.where(name: "user_field_#{field.id}", value: own_names[tag]).distinct.count(:user_id) : 0
-        { device: name, following: following, own: own, topics: tg ? tg.public_topic_count : 0 }
+        # counted from listed topics in public categories, like the other reports (the tag's own count includes unlisted ones)
+        topics = tg ? MuditaReports.public_topics.joins(:topic_tags).where(topic_tags: { tag_id: tg.id }).count : 0
+        { device: name, following: following, own: own, topics: topics }
       end
     end
 
     Report.add_report("mudita_top_subjects") do |report|
+      next unless SiteSetting.sideloaded_apps_ranking_enabled
       report.modes = [Report::MODES[:table]]
       report.dates_filtering = true
       report.labels = [
@@ -101,20 +108,21 @@ module MuditaReports
     end
 
     Report.add_report("mudita_apps") do |report|
+      next unless SiteSetting.sideloaded_apps_ranking_enabled
       report.modes = [Report::MODES[:table]]
       report.dates_filtering = true
       report.labels = %i[apps new_apps reviews_rated open_reports checked featured].map { |k| { type: :number, property: k, title: MuditaReports.t("mudita_apps.labels.#{k}") } }
-      cat = Category.find_by(slug: SiteSetting.sideloaded_apps_category_slug) rescue nil
+      cat = Category.find_by(slug: SiteSetting.sideloaded_apps_category_slug)
       # only listed app topics members can see; ratings come from the one ratings query the apps list uses, so
       # this number matches the counts shown there
       tids = cat ? MuditaReports.public_topics.where(category_id: cat.id).pluck(:id) : []
       cf = ->(name) { TopicCustomField.where(topic_id: tids, name: name, value: "true").count }
-      rated = ApkReview.community_stats_for(tids).values.sum { |x| x[:count] } rescue 0
+      rated = ApkReview.community_stats_for(tids).values.sum { |x| x[:count] }
       report.data = [{
-        apps: (ApkReview.where(topic_id: tids).count rescue 0),
-        new_apps: (ApkReview.where(topic_id: tids, created_at: report.start_date..report.end_date).count rescue 0),
+        apps: ApkReview.where(topic_id: tids).count,
+        new_apps: ApkReview.where(topic_id: tids, created_at: report.start_date..report.end_date).count,
         reviews_rated: rated,
-        open_reports: (ApkReport.where(status: "open", kind: "outdated", topic_id: tids).count rescue 0),
+        open_reports: ApkReport.where(status: "open", kind: "outdated", topic_id: tids).count,
         checked: cf.("apk_verified_by_mudita"),
         featured: cf.("apk_featured"),
       }]

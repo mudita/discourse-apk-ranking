@@ -60,11 +60,25 @@ class HelpfulContributionsController < ::ApplicationController
     # a group whose members this visitor may not see is not shown, whatever the setting points at
     return base unless guardian.can_see_group_members?(group)
     # the table is the same for everyone: worked out at most every ten minutes, and again as soon as someone joins
-    # or leaves (the key follows the group's membership)
-    members = Digest::MD5.hexdigest(group.group_users.order(:user_id).pluck(:user_id).join(","))
-    key = "helpful_contributions:#{w[:key]}:#{w[:from].to_date}:#{group.id}:#{members}"
+    # or leaves, joins the team, becomes staff or is suspended (one small query, not a list of every member)
+    key = "helpful_contributions:#{w[:key]}:#{w[:from].to_date}:#{group.id}:#{version(group)}"
     rows = Discourse.cache.fetch(key, expires_in: 10.minutes) { table(group, w) }
-    base.merge(rows: rows)
+    # the page shows the top 30; a member further down also gets their own row, nothing more is sent
+    shown = rows.first(TOP)
+    own = me && rows.drop(TOP).find { |r| r[:id] == me.id }
+    base.merge(rows: own ? shown + [own] : shown, total: rows.size)
+  end
+
+  TOP = 30
+
+  def version(group)
+    team = Group.find_by(name: SiteSetting.sideloaded_apps_marks_group)
+    DB.query_single(<<~SQL, group: group.id, team: team&.id || -1).join("-")
+      SELECT COUNT(*), COALESCE(MAX(gu.id), 0), COALESCE((EXTRACT(EPOCH FROM MAX(u.updated_at)) * 1000000)::bigint, 0),
+             (SELECT COUNT(*) || '.' || COALESCE(MAX(id), 0) FROM group_users WHERE group_id = :team)
+      FROM group_users gu JOIN users u ON u.id = gu.user_id
+      WHERE gu.group_id = :group
+    SQL
   end
 
   def table(group, w)
@@ -132,6 +146,20 @@ class HelpfulContributionsController < ::ApplicationController
     @issues_category_id ||= Category.find_by(slug: "issues-and-requests", read_restricted: false)&.id
   end
 
+  # with Discourse Reactions, any reaction not excluded from likes also creates a like; only the heart counts here,
+  # as the rules say, so a like that comes with another reaction from the same member is left out
+  def reaction_like_filter
+    return "" unless defined?(DiscourseReactions::ReactionUser) && SiteSetting.respond_to?(:discourse_reactions_enabled) &&
+      SiteSetting.discourse_reactions_enabled
+    main = ActiveRecord::Base.connection.quote(DiscourseReactions::Reaction.main_reaction_id)
+    <<~SQL
+      AND NOT EXISTS (
+        SELECT 1 FROM discourse_reactions_reaction_users ru
+        JOIN discourse_reactions_reactions r ON r.id = ru.reaction_id
+        WHERE ru.post_id = pa.post_id AND ru.user_id = pa.user_id AND r.reaction_value <> #{main})
+    SQL
+  end
+
   def counts(ids, from, to)
     out = Hash.new { |h, k| h[k] = { solved: 0, likes: 0, recognised: 0 } }
     cats = category_ids
@@ -157,6 +185,7 @@ class HelpfulContributionsController < ::ApplicationController
       WHERE pa.post_action_type_id = #{PostActionType.types[:like]} AND pa.deleted_at IS NULL
         AND pa.user_id <> p.user_id AND p.user_id IN (:ids) AND t.category_id IN (:cats)
         AND pa.created_at >= :from AND pa.created_at < :to
+        #{reaction_like_filter}
       GROUP BY p.user_id
     SQL
 

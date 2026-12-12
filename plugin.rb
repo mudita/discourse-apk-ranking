@@ -100,6 +100,19 @@ after_initialize do
     # This runs for the current user on every page load, so it must not cost a query: the moderating group ids
     # are cached (cleared when a moderation group changes), and the member's own group ids are the ones core has
     # already loaded for the request (review, 11 Dec 2026).
+    # who may trigger status notices: staff, or a member of a group with full rights on a tag group holding that
+    # status tag; on a forum where the status tags are ordinary tags nobody else does
+    def self.status_setter?(user, tag)
+      return false unless user
+      return true if user.staff?
+      tag_groups = TagGroupMembership.joins(:tag).where(tags: { name: tag }).select(:tag_group_id)
+      TagGroupPermission
+        .where(tag_group_id: tag_groups, permission_type: TagGroupPermission.permission_types[:full])
+        .where.not(group_id: Group::AUTO_GROUPS[:everyone])
+        .where(group_id: user.group_ids)
+        .exists?
+    end
+
     def self.apps_team?(user)
       return false unless user
       return true if user.staff?
@@ -175,6 +188,9 @@ after_initialize do
     added = (Array(new_tag_names) - Array(old_tag_names)) & MuditaReports::STATUS.keys
     next unless SiteSetting.mudita_status_notifications_enabled
     next if added.empty? || topic.archetype != Archetype.default
+    # only staff, or a member of a group with full rights on a tag group holding that status tag; a forum where the
+    # status tags are ordinary tags sends nothing rather than letting anyone notify a topic's followers
+    next unless ::DiscourseApkRanking.status_setter?(user, added.last)
     Jobs.enqueue(:mudita_status_changed, topic_id: topic.id, tag: added.last, actor_id: user&.id)
   end
   add_to_serializer(:current_user, :apps_team) { ::DiscourseApkRanking.apps_team?(object) }
@@ -264,6 +280,42 @@ after_initialize do
     UserCardSerializer.prepend(
       Module.new do
         %i[time_read recent_time_read last_seen_at].each do |field|
+          define_method(:"include_#{field}?") { (defined?(super) ? super() : true) && mudita_own_or_staff? }
+        end
+      end,
+    )
+    # Discourse caches a profile summary for an hour per viewer; the key also says whether this viewer may see the
+    # numbers, so turning the setting on, or leaving the team group, takes effect at once
+    UsersController.prepend(
+      Module.new do
+        private
+
+        def summary_cache_key(user)
+          private_on = SiteSetting.sideloaded_apps_ranking_enabled && SiteSetting.mudita_private_profile_numbers_enabled
+          return super unless private_on
+          allowed = current_user && (current_user.id == user.id || guardian.is_staff? || ::DiscourseApkRanking::PrivateNumbers.team_member?(guardian))
+          "#{super}:mudita_numbers_#{allowed ? 1 : 0}"
+        end
+      end,
+    )
+    # the user directory lists the same numbers per member
+    DirectoryItemSerializer.include(::DiscourseApkRanking::PrivateNumbers)
+    DirectoryItemSerializer.prepend(
+      Module.new do
+        private
+
+        def attributes
+          hash = super
+          return hash if mudita_own_or_staff?
+          hash.except(:time_read, :days_visited, :topics_entered, :posts_read)
+        end
+      end,
+    )
+    # an inviter's list of who joined through their invites shows the invitees' numbers too
+    InvitedUserRecordSerializer.include(::DiscourseApkRanking::PrivateNumbers)
+    InvitedUserRecordSerializer.prepend(
+      Module.new do
+        %i[time_read days_visited topics_entered posts_read_count last_seen_at].each do |field|
           define_method(:"include_#{field}?") { (defined?(super) ? super() : true) && mudita_own_or_staff? }
         end
       end,

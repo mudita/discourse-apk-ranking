@@ -34,6 +34,28 @@ describe "private profile numbers", type: :request do
     expect(row.keys).not_to include("last_seen_at")
   end
 
+  it "does not serve a summary cached before the setting was turned on" do
+    viewer = Fabricate(:user)
+    sign_in(viewer)
+    SiteSetting.mudita_private_profile_numbers_enabled = false
+    get "/u/#{owner.username}/summary.json"
+    expect(response.parsed_body.fetch("user_summary").keys).to include("time_read")
+    SiteSetting.mudita_private_profile_numbers_enabled = true
+    get "/u/#{owner.username}/summary.json"
+    expect(response.parsed_body.fetch("user_summary").keys).not_to include("time_read", "days_visited")
+  end
+
+  it "hides the numbers in the user directory" do
+    owner.user_stat.update!(time_read: 3600, days_visited: 5)
+    DirectoryItem.refresh!
+    sign_in(Fabricate(:user))
+    get "/directory_items.json", params: { period: "all", order: "likes_received" }
+    expect(response.status).to eq(200)
+    row = response.parsed_body["directory_items"].find { |d| d["id"] == owner.id }
+    expect(row).to be_present
+    expect(row.keys).not_to include("time_read", "days_visited", "topics_entered", "posts_read")
+  end
+
   it "leaves core alone while the setting is off" do
     SiteSetting.mudita_private_profile_numbers_enabled = false
     sign_in(Fabricate(:user))

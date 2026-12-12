@@ -39,6 +39,45 @@ describe HelpfulContributionsController do
     expect(row["points"]).to eq(1)
   end
 
+  it "drops a member from the table at once when they become staff" do
+    get "/helpful-contributions.json"
+    expect(response.parsed_body["rows"].map { |r| r["username"] }).to include(inside.username)
+    inside.update!(moderator: true)
+    get "/helpful-contributions.json"
+    expect(response.parsed_body["rows"].map { |r| r["username"] }).not_to include(inside.username)
+  end
+
+  it "sends the top 30 and the member's own row, not everyone" do
+    others = Fabricate.times(31, :user)
+    others.each { |u| group.add(u) }
+    me = Fabricate(:user)
+    group.add(me)
+    sign_in(me)
+    get "/helpful-contributions.json"
+    rows = response.parsed_body["rows"]
+    expect(response.parsed_body["total"]).to eq(33)
+    expect(rows.size).to eq(31)
+    expect(rows.last["username"]).to eq(me.username)
+  end
+
+  if defined?(DiscourseReactions::ReactionUser)
+    it "gives no point for a like that came with another reaction" do
+      SiteSetting.discourse_reactions_enabled = true
+      category = Fabricate(:category, slug: "help")
+      topic = Fabricate(:topic, category: category)
+      Fabricate(:post, topic: topic)
+      reply = Fabricate(:post, topic: topic, user: inside)
+      clapper = Fabricate(:user)
+      reaction = DiscourseReactions::Reaction.create!(post_id: reply.id, reaction_type: 0, reaction_value: "clap")
+      DiscourseReactions::ReactionUser.create!(reaction_id: reaction.id, user_id: clapper.id, post_id: reply.id)
+      PostAction.create!(user: clapper, post: reply, post_action_type_id: PostActionType.types[:like])
+      PostActionCreator.like(outside, reply)
+      get "/helpful-contributions.json", params: { period: "all" }
+      row = response.parsed_body["rows"].find { |r| r["username"] == inside.username }
+      expect(row["likes"]).to eq(1)
+    end
+  end
+
   it "does not show real names while names are switched off" do
     inside.update!(name: "Real Name")
     SiteSetting.enable_names = false

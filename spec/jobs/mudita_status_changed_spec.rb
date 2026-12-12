@@ -65,6 +65,18 @@ describe Jobs::MuditaStatusChanged do
     expect(Notification.where(user_id: follower.id).count).to eq(0)
   end
 
+  it "lets only staff or a group with full rights on the status tag group trigger notices" do
+    member = Fabricate(:user)
+    expect(DiscourseApkRanking.status_setter?(member, "planned")).to eq(false)
+    expect(DiscourseApkRanking.status_setter?(Fabricate(:moderator), "planned")).to eq(true)
+    editors = Fabricate(:group)
+    editors.add(member)
+    tag_group = Fabricate(:tag_group, tags: [Tag.find_by(name: "planned")])
+    tag_group.permissions = [[Group::AUTO_GROUPS[:everyone], TagGroupPermission.permission_types[:readonly]], [editors.id, TagGroupPermission.permission_types[:full]]]
+    tag_group.save!
+    expect(DiscourseApkRanking.status_setter?(member.reload, "planned")).to eq(true)
+  end
+
   it "does nothing for a tag that is not a status" do
     expect { described_class.new.execute(topic_id: topic.id, tag: "kompakt", actor_id: setter.id) }.not_to change {
       Notification.count
