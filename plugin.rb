@@ -192,11 +192,14 @@ after_initialize do
   # computer (Discourse does not send a member's own user fields to their browser)
   add_to_serializer(:current_user, :mf_saved) do
     names = ["Display", "Reading comfort", "Keyboard shortcuts"]
-    fields = UserField.where(name: names).pluck(:id, :name)
+    # the three field ids rarely change: cached, and cleared when a user field is saved
+    fields = Discourse.cache.fetch("mf_saved_user_fields", expires_in: 1.hour) { UserField.where(name: names).pluck(:id, :name) }
     keys = fields.map { |id, _| "user_field_#{id}" }
     values = keys.empty? ? {} : (User.custom_fields_for_ids([object.id], keys)[object.id] || {})
     fields.to_h { |id, name| [name, values["user_field_#{id}"]] }.compact
   end
+
+  add_model_callback(UserField, :after_commit) { Discourse.cache.delete("mf_saved_user_fields") }
 
   require_relative "lib/mudita_reports"
   MuditaReports.register
@@ -225,15 +228,26 @@ after_initialize do
   # posts read, last seen, profile views and who invited them are sent only to the member, staff and the Mudita
   # team group. The theme hides them with CSS; this keeps them out of the page data too.
   module ::DiscourseApkRanking::PrivateNumbers
+    # whether the viewer is in the Mudita team group, asked once per request (the guardian lives for one request),
+    # not once for every field of every user card on the page
+    def self.team_member?(guardian)
+      return false unless guardian&.user
+      known = guardian.instance_variable_get(:@mudita_team_member)
+      return known unless known.nil?
+      guardian.instance_variable_set(
+        :@mudita_team_member,
+        guardian.user.groups.exists?(name: SiteSetting.sideloaded_apps_marks_group),
+      )
+    end
+
     def mudita_own_or_staff?
+      # off unless the setting is on: then core decides alone, as before
+      return true unless SiteSetting.sideloaded_apps_ranking_enabled && SiteSetting.mudita_private_profile_numbers_enabled
       shown = object.is_a?(User) ? object : object.try(:user)
       viewer = scope&.user
       # the member, staff, and the Mudita team group, as the Guidelines say
-      # off unless the setting is on: then core decides alone, as before
-      return true unless SiteSetting.mudita_private_profile_numbers_enabled
       !!viewer &&
-        (viewer.id == shown&.id || scope.is_staff? ||
-          viewer.groups.exists?(name: SiteSetting.sideloaded_apps_marks_group))
+        (viewer.id == shown&.id || scope.is_staff? || ::DiscourseApkRanking::PrivateNumbers.team_member?(scope))
     end
   end
 
@@ -252,6 +266,13 @@ after_initialize do
         %i[time_read recent_time_read last_seen_at].each do |field|
           define_method(:"include_#{field}?") { (defined?(super) ? super() : true) && mudita_own_or_staff? }
         end
+      end,
+    )
+    # group member lists (also the Helpful contributions group) show "last seen" too
+    GroupUserWithCustomFieldsSerializer.include(::DiscourseApkRanking::PrivateNumbers)
+    GroupUserWithCustomFieldsSerializer.prepend(
+      Module.new do
+        define_method(:include_last_seen_at?) { super() && mudita_own_or_staff? }
       end,
     )
     UserSerializer.prepend(

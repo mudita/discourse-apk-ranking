@@ -17,8 +17,21 @@ describe "private profile numbers", type: :request do
     get "/u/#{owner.username}.json"
     expect(response.parsed_body["user"].keys).not_to include("time_read", "profile_view_count", "last_seen_at")
     get "/u/#{owner.username}/summary.json"
-    # a summary Discourse does not serve at all (404) exposes nothing either
-    expect((response.parsed_body["user_summary"] || {}).keys).not_to include("time_read", "days_visited", "posts_read_count")
+    expect(response.status).to eq(200)
+    summary = response.parsed_body.fetch("user_summary")
+    expect(summary.keys).to include("likes_received")
+    expect(summary.keys).not_to include("time_read", "days_visited", "posts_read_count")
+  end
+
+  it "hides last seen in a group's member list too" do
+    group = Fabricate(:group, members_visibility_level: Group.visibility_levels[:public])
+    group.add(owner)
+    owner.update!(last_seen_at: 1.hour.ago)
+    sign_in(Fabricate(:user))
+    get "/groups/#{group.name}/members.json"
+    expect(response.status).to eq(200)
+    row = response.parsed_body["members"].find { |m| m["id"] == owner.id }
+    expect(row.keys).not_to include("last_seen_at")
   end
 
   it "leaves core alone while the setting is off" do

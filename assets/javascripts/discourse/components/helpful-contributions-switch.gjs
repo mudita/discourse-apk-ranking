@@ -7,6 +7,7 @@ import { action } from "@ember/object";
 import { service } from "@ember/service";
 import { ajax } from "discourse/lib/ajax";
 import { popupAjaxError } from "discourse/lib/ajax-error";
+import { i18n } from "discourse-i18n";
 
 export default class HelpfulContributionsSwitch extends Component {
   @service currentUser;
@@ -31,16 +32,24 @@ export default class HelpfulContributionsSwitch extends Component {
     );
   }
 
+  get unavailable() {
+    return this.busy || this.on === null || !this.groupId;
+  }
+
   async check() {
     if (!this.show) {
       return;
     }
     try {
-      const r = await ajax("/helpful-contributions.json", { data: { me: 1 } });
+      const r = await ajax("/helpful-contributions.json", {
+        data: { me: "1" },
+      });
       this.on = !!r.participating;
       this.groupId = r.group_id;
     } catch {
-      this.on = false;
+      // unknown is not the same as off: the switch stays disabled rather than showing a wrong state
+      this.on = null;
+      this.groupId = null;
     }
   }
 
@@ -69,21 +78,25 @@ export default class HelpfulContributionsSwitch extends Component {
   <template>
     {{#if this.show}}
       <div class="control-group mf-hc-pref">
-        <label class="control-label">Helpful contributions</label>
+        <label class="control-label">{{i18n
+            "js.helpful_contributions.title"
+          }}</label>
         <label class="checkbox-label">
           <input
             checked={{this.on}}
-            disabled={{this.busy}}
+            disabled={{this.unavailable}}
             id="mf-hc-switch"
             type="checkbox"
             {{on "change" this.toggle}}
           />
-          <span>Show me in the
-            <a href="/helpful-contributions">Helpful contributions</a>
-            table</span>
+          <span>{{i18n "js.helpful_contributions.switch_label"}}
+            <a href="/helpful-contributions">{{i18n
+                "js.helpful_contributions.switch_link"
+              }}</a></span>
         </label>
-        <p class="instructions">Your choice. Turn it off at any time and your
-          name leaves the table at once.</p>
+        <p class="instructions">{{i18n
+            "js.helpful_contributions.switch_hint"
+          }}</p>
       </div>
     {{/if}}
   </template>

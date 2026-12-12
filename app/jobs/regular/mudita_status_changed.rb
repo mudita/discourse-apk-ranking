@@ -6,9 +6,13 @@
 module Jobs
   class MuditaStatusChanged < ::Jobs::Base
     def execute(args)
+      # the settings are read again here: a job queued before someone turned them off sends nothing
+      return unless SiteSetting.sideloaded_apps_ranking_enabled && SiteSetting.mudita_status_notifications_enabled
       topic = Topic.find_by(id: args[:topic_id])
       label = MuditaReports::STATUS[args[:tag].to_s]
-      return if topic.nil? || label.nil?
+      return if topic.nil? || label.nil? || topic.archetype != Archetype.default
+      # a job that runs late, after the status was changed again or removed, sends nothing
+      return unless topic.tags.exists?(name: args[:tag].to_s)
 
       ids =
         TopicUser
@@ -16,7 +20,9 @@ module Jobs
           .where("notification_level >= ?", TopicUser.notification_levels[:tracking])
           .pluck(:user_id)
       ids += DiscourseTopicVoting::Vote.where(topic_id: topic.id).pluck(:user_id) if defined?(DiscourseTopicVoting::Vote)
-      ids = ids.uniq - [args[:actor_id]]
+      # a voter who muted the topic hears nothing
+      muted = TopicUser.where(topic_id: topic.id, notification_level: TopicUser.notification_levels[:muted]).pluck(:user_id)
+      ids = ids.uniq - muted - [args[:actor_id]]
       data = { message: "mudita.status_changed", display_username: "Status: #{label}", topic_title: topic.title }.to_json
       Notification
         .where(user_id: ids, topic_id: topic.id, notification_type: Notification.types[:custom], read: false)
@@ -26,6 +32,8 @@ module Jobs
         .where(id: ids)
         .human_users
         .find_each do |u|
+          # someone who follows a topic they can no longer see (moved to a private category, made private) gets nothing
+          next unless Guardian.new(u).can_see?(topic)
           Notification.create!(
             notification_type: Notification.types[:custom],
             user_id: u.id,

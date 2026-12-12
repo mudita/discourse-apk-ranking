@@ -10,8 +10,9 @@ import { ajax } from "discourse/lib/ajax";
 import { popupAjaxError } from "discourse/lib/ajax-error";
 import { avatarUrl } from "discourse/lib/avatar-utils";
 import { eq } from "discourse/truth-helpers";
+import { i18n } from "discourse-i18n";
 
-const LEVEL = ["Newcomer", "Reader", "Member", "Regular", "Regular"];
+const LEVEL = ["newcomer", "reader", "member", "regular", "regular"];
 
 export default class HelpfulContributions extends Component {
   @service currentUser;
@@ -57,9 +58,11 @@ export default class HelpfulContributions extends Component {
         ...r,
         avatar: avatarUrl(r.avatar_template, "medium"),
         ring: `mf-rk-${Math.min(4, Math.max(0, r.trust_level ?? 0))}`,
-        level: LEVEL[Math.min(4, Math.max(0, r.trust_level ?? 0))],
+        level: i18n(
+          `js.helpful_contributions.levels.${LEVEL[Math.min(4, Math.max(0, r.trust_level ?? 0))]}`
+        ),
         change: r.new_here
-          ? "New"
+          ? i18n("js.helpful_contributions.new")
           : change > 0
             ? `+${change}`
             : change < 0
@@ -67,6 +70,12 @@ export default class HelpfulContributions extends Component {
               : "",
         changeCls: change > 0 ? "up" : change < 0 ? "down" : "",
         isMe: this.currentUser?.id === r.id,
+        detail: i18n(
+          r.likes === 1
+            ? "js.helpful_contributions.detail_one_like"
+            : "js.helpful_contributions.detail",
+          { solved: r.solved, recognised: r.recognised, likes: r.likes }
+        ),
       };
     });
   }
@@ -86,14 +95,17 @@ export default class HelpfulContributions extends Component {
   get pageList() {
     return [...Array(this.pages).keys()].map((i) => ({
       i,
-      label: `${i * 10 + 1} to ${Math.min(this.top.length, i * 10 + 10)}`,
+      label: i18n("js.helpful_contributions.page", {
+        from: i * 10 + 1,
+        to: Math.min(this.top.length, i * 10 + 10),
+      }),
       on: i === this.page,
     }));
   }
 
   get myPlace() {
     const me = this.allRows.find((r) => r.isMe);
-    return me && !this.top.includes(me) ? me : null;
+    return me && !this.top.some((r) => r.id === me.id) ? me : null;
   }
 
   @action
@@ -103,14 +115,16 @@ export default class HelpfulContributions extends Component {
 
   get periodLabel() {
     if (this.period === "all") {
-      return "all time";
+      return i18n("js.helpful_contributions.period_all");
     }
     if (this.period === "months") {
       return this.months === 1
-        ? "the last month"
-        : `the last ${this.months} months`;
+        ? i18n("js.helpful_contributions.period_last_month")
+        : i18n("js.helpful_contributions.period_last_months", {
+            count: this.months,
+          });
     }
-    return "this month";
+    return i18n("js.helpful_contributions.period_month");
   }
 
   // all time has nothing before it to compare with
@@ -169,44 +183,46 @@ export default class HelpfulContributions extends Component {
   <template>
     <div class="mf-hc">
       <header class="mf-hc-head">
-        <h1>Helpful contributions</h1>
-        <p>Members who chose to take part, and the help recognised in
-          {{this.periodLabel}}. A reply marked as the solution to someone else's
-          question earns 10 points, a confirmed bug report or idea or a
-          published app earns 6, and each like you receive earns 1. Points never change your
-          level, badges or title. The Mudita team is not listed.</p>
+        <h1>{{i18n "js.helpful_contributions.title"}}</h1>
+        <p>{{i18n "js.helpful_contributions.intro" period=this.periodLabel}}</p>
       </header>
 
       <div class="mf-hc-bar">
-        <div aria-label="Period" class="mf-hc-switch" role="group">
+        <div
+          aria-label={{i18n "js.helpful_contributions.period"}}
+          class="mf-hc-switch"
+          role="group"
+        >
           <button
             aria-pressed={{if (eq this.period "month") "true" "false"}}
             class={{if (eq this.period "month") "on"}}
             type="button"
             {{on "click" (fn this.setPeriod "month")}}
-          >This month</button>
+          >{{i18n "js.helpful_contributions.this_month"}}</button>
           <span class="mf-hc-months {{if (eq this.period 'months') 'on'}}">
             <button
               aria-pressed={{if (eq this.period "months") "true" "false"}}
               type="button"
               {{on "click" (fn this.setPeriod "months")}}
-            >Last</button>
+            >{{i18n "js.helpful_contributions.last"}}</button>
             <select
-              aria-label="Number of months"
+              aria-label={{i18n "js.helpful_contributions.number_of_months"}}
               {{on "change" this.setMonths}}
             >
               {{#each this.monthChoices as |m|}}
                 <option selected={{m.on}} value={{m.n}}>{{m.n}}</option>
               {{/each}}
             </select>
-            <span aria-hidden="true">months</span>
+            <span aria-hidden="true">{{i18n
+                "js.helpful_contributions.months"
+              }}</span>
           </span>
           <button
             aria-pressed={{if (eq this.period "all") "true" "false"}}
             class={{if (eq this.period "all") "on"}}
             type="button"
             {{on "click" (fn this.setPeriod "all")}}
-          >All time</button>
+          >{{i18n "js.helpful_contributions.all_time"}}</button>
         </div>
         {{#if this.canJoin}}
           <button
@@ -217,8 +233,8 @@ export default class HelpfulContributions extends Component {
             {{on "click" this.toggle}}
           >{{if
               this.data.participating
-              "Stop taking part"
-              "Take part"
+              (i18n "js.helpful_contributions.stop")
+              (i18n "js.helpful_contributions.take_part")
             }}</button>
         {{/if}}
       </div>
@@ -230,20 +246,27 @@ export default class HelpfulContributions extends Component {
               <thead>
                 <tr>
                   <th class="n">#</th>
-                  <th class="who">Member</th>
+                  <th class="who">{{i18n
+                      "js.helpful_contributions.member"
+                    }}</th>
                   <th
                     class="d"
-                    title="Replies marked as the solution"
-                  >Solved</th>
+                    title={{i18n "js.helpful_contributions.solved_title"}}
+                  >{{i18n "js.helpful_contributions.solved"}}</th>
                   <th
                     class="d"
-                    title="Confirmed bug reports and ideas, published apps"
-                  >Recognised</th>
-                  <th class="d" title="Likes on their posts">Likes</th>
-                  <th class="pts">Points</th>
+                    title={{i18n "js.helpful_contributions.recognised_title"}}
+                  >{{i18n "js.helpful_contributions.recognised"}}</th>
+                  <th
+                    class="d"
+                    title={{i18n "js.helpful_contributions.likes_title"}}
+                  >{{i18n "js.helpful_contributions.likes"}}</th>
+                  <th class="pts">{{i18n
+                      "js.helpful_contributions.points"
+                    }}</th>
                   {{#if this.compare}}<th
-                      title="Compared with the period before"
-                    >Change</th>{{/if}}
+                      title={{i18n "js.helpful_contributions.change_title"}}
+                    >{{i18n "js.helpful_contributions.change"}}</th>{{/if}}
                 </tr>
               </thead>
               <tbody>
@@ -265,12 +288,9 @@ export default class HelpfulContributions extends Component {
                         />
                         <span><b>{{if r.name r.name r.username}}</b>
                           <small>{{if r.title r.title r.level}}</small>
-                          <small class="mf-hc-detail">{{r.solved}}
-                            solved,
-                            {{r.recognised}}
-                            recognised,
-                            {{r.likes}}
-                            {{if (eq r.likes 1) "like" "likes"}}</small></span>
+                          <small
+                            class="mf-hc-detail"
+                          >{{r.detail}}</small></span>
                       </a>
                     </td>
                     <td class="d">{{r.solved}}</td>
@@ -286,7 +306,10 @@ export default class HelpfulContributions extends Component {
             </table>
           </div>
           {{#if (eq this.pages 1)}}{{else}}
-            <nav aria-label="Pages" class="mf-hc-pages">
+            <nav
+              aria-label={{i18n "js.helpful_contributions.pages"}}
+              class="mf-hc-pages"
+            >
               {{#each this.pageList as |pg|}}
                 <button
                   aria-current={{if pg.on "page"}}
@@ -298,22 +321,22 @@ export default class HelpfulContributions extends Component {
             </nav>
           {{/if}}
           {{#if this.myPlace}}
-            <p class="mf-hc-note">You are number
-              {{this.myPlace.rank}}, with
-              {{this.myPlace.points}}
-              points.</p>
+            <p class="mf-hc-note">{{i18n
+                "js.helpful_contributions.my_place"
+                rank=this.myPlace.rank
+                points=this.myPlace.points
+              }}</p>
           {{/if}}
           {{#if (eq this.allRows.length 1)}}
-            <p class="mf-hc-note">Thanks for taking part. More members will
-              appear here as they switch it on.</p>
+            <p class="mf-hc-note">{{i18n
+                "js.helpful_contributions.only_you"
+              }}</p>
           {{/if}}
         {{else}}
-          <p class="mf-hc-empty">No one has switched on Helpful contributions
-            yet. You can take part with the button above, or in Settings,
-            Account.</p>
+          <p class="mf-hc-empty">{{i18n "js.helpful_contributions.empty"}}</p>
         {{/if}}
       {{else}}
-        <p class="mf-hc-empty">Loading…</p>
+        <p class="mf-hc-empty">{{i18n "js.helpful_contributions.loading"}}</p>
       {{/if}}
     </div>
   </template>

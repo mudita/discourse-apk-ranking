@@ -32,8 +32,8 @@ module MuditaReports
       ]
       report.data = MuditaReports.public_topics.where(closed: false).where.not(MuditaReports::REPLIED_SQL)
         .where("topics.user_id > 0").where(created_at: report.start_date..report.end_date)
-        .where.not(categories: { slug: %w[announcements saved-replies sideloaded-apps-ranking] })
-        .order(:created_at).limit(50)
+        .where.not(categories: { slug: ["announcements", "saved-replies", SiteSetting.sideloaded_apps_category_slug] })
+        .includes(:category).order(:created_at).limit(50)
         .map { |tp| { topic_id: tp.id, title: tp.title, category: tp.category.name, hours: ((Time.zone.now - tp.created_at) / 3600).round } }
     end
 
@@ -51,13 +51,17 @@ module MuditaReports
 
     Report.add_report("mudita_issues_by_status") do |report|
       report.modes = [Report::MODES[:table]]
+      # today's state, not a date range
+      report.dates_filtering = false
       report.labels = [
         { type: :text, property: :status, title: MuditaReports.t("mudita_issues_by_status.labels.status") },
         { type: :number, property: :topics, title: MuditaReports.t("mudita_issues_by_status.labels.topics") },
         { type: :number, property: :votes, title: MuditaReports.t("mudita_issues_by_status.labels.votes") },
       ]
+      issues = Category.find_by(slug: "issues-and-requests")
       report.data = STATUS.map do |tag, name|
-        tids = MuditaReports.public_topics.joins(:tags).where(tags: { name: tag }).pluck(:id)
+        # only Issues and requests, where the statuses belong
+        tids = issues ? MuditaReports.public_topics.where(category_id: issues.id).joins(:tags).where(tags: { name: tag }).pluck(:id) : []
         votes = (DiscourseTopicVoting::TopicVoteCount.where(topic_id: tids).sum(:votes_count) rescue 0)
         { status: name, topics: tids.size, votes: votes }
       end
@@ -65,6 +69,7 @@ module MuditaReports
 
     Report.add_report("mudita_devices") do |report|
       report.modes = [Report::MODES[:table]]
+      report.dates_filtering = false
       report.labels = [
         { type: :text, property: :device, title: MuditaReports.t("mudita_devices.labels.device") },
         { type: :number, property: :following, title: MuditaReports.t("mudita_devices.labels.following") },
@@ -109,7 +114,7 @@ module MuditaReports
         apps: (ApkReview.where(topic_id: tids).count rescue 0),
         new_apps: (ApkReview.where(topic_id: tids, created_at: report.start_date..report.end_date).count rescue 0),
         reviews_rated: rated,
-        open_reports: (ApkReport.where(status: "open", topic_id: tids).count rescue 0),
+        open_reports: (ApkReport.where(status: "open", kind: "outdated", topic_id: tids).count rescue 0),
         checked: cf.("apk_verified_by_mudita"),
         featured: cf.("apk_featured"),
       }]

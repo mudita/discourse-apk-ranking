@@ -5,7 +5,7 @@ RSpec.describe "current user mf_saved" do
   fab!(:user)
   fab!(:other, :user)
 
-  before { SiteSetting.apk_ranking_enabled = true if SiteSetting.respond_to?(:apk_ranking_enabled=) }
+  before { SiteSetting.sideloaded_apps_ranking_enabled = true }
 
   it "sends the member's own saved choices and nothing else" do
     keys = UserField.create!(name: "Keyboard shortcuts", description: "x", field_type: "text", editable: true, requirement: "optional")

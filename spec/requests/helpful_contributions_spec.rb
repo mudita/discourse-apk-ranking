@@ -25,6 +25,33 @@ describe HelpfulContributionsController do
     expect(response.parsed_body["rows"].first["points"]).to eq(0)
   end
 
+  it "gives a point for a like on a reply in a public category, and none for a like on a whisper" do
+    category = Fabricate(:category, slug: "general-discussion")
+    topic = Fabricate(:topic, category: category)
+    Fabricate(:post, topic: topic)
+    reply = Fabricate(:post, topic: topic, user: inside)
+    whisper = Fabricate(:post, topic: topic, user: inside, post_type: Post.types[:whisper])
+    PostActionCreator.like(outside, reply)
+    PostAction.create!(user: Fabricate(:user), post: whisper, post_action_type_id: PostActionType.types[:like])
+    get "/helpful-contributions.json", params: { period: "all" }
+    row = response.parsed_body["rows"].find { |r| r["username"] == inside.username }
+    expect(row["likes"]).to eq(1)
+    expect(row["points"]).to eq(1)
+  end
+
+  it "does not show real names while names are switched off" do
+    inside.update!(name: "Real Name")
+    SiteSetting.enable_names = false
+    get "/helpful-contributions.json"
+    expect(response.parsed_body["rows"].first["name"]).to be_nil
+  end
+
+  it "shows nobody from a group whose members the visitor may not see" do
+    group.update!(members_visibility_level: Group.visibility_levels[:staff])
+    get "/helpful-contributions.json"
+    expect(response.parsed_body["rows"]).to eq([])
+  end
+
   it "answers nothing while the setting is off" do
     SiteSetting.helpful_contributions_enabled = false
     get "/helpful-contributions.json"

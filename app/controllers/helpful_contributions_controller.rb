@@ -17,7 +17,7 @@ class HelpfulContributionsController < ::ApplicationController
   # Periods: this calendar month (the default), the last N months (1 to 36, 3 to start with),
   # or all time. Each compares with the same span just before it, except all time.
   MAX_MONTHS = 36
-  CATEGORY_SLUGS = %w[general-discussion help issues-and-requests sideloaded-apps-ranking].freeze
+  CATEGORY_SLUGS = %w[general-discussion help issues-and-requests].freeze
   STATUS_TAGS = %w[known-issue planned delivered].freeze
 
   def show
@@ -37,10 +37,13 @@ class HelpfulContributionsController < ::ApplicationController
     when "months", "quarter"
       n = params[:period] == "quarter" ? 3 : params[:months].to_i.clamp(1, MAX_MONTHS)
       from = now - n.months
-      { key: "months#{n}", months: n, from: from, to: now, before: from - n.months, compare: true }
+      # the period before ends where this one starts: no day counted twice, none left out
+      { key: "months#{n}", months: n, from: from, to: now, before: from - n.months, before_end: from, compare: true }
     else
       from = now.beginning_of_month
-      { key: "month", from: from, to: now, before: from - 1.month, compare: true }
+      # this month so far against the same days of last month, never running into this month
+      before = from - 1.month
+      { key: "month", from: from, to: now, before: before, before_end: [before + (now - from), from].min, compare: true }
     end
   end
 
@@ -50,10 +53,12 @@ class HelpfulContributionsController < ::ApplicationController
     me = current_user
     mine = !!(me && group && group.group_users.exists?(user_id: me.id))
     # the Settings switch only needs to know whether this member takes part: no table work for it
-    return { participating: mine, group_id: group&.id } if params[:me].present?
+    return { participating: mine, group_id: group&.id } if params[:me] == "1"
     base = { period: w[:key].sub(/\d+\z/, ""), months: w[:months], compare: w[:compare], group_id: group&.id,
              participating: mine, rows: [] }
     return base unless group
+    # a group whose members this visitor may not see is not shown, whatever the setting points at
+    return base unless guardian.can_see_group_members?(group)
     # the table is the same for everyone: worked out at most every ten minutes, and again as soon as someone joins
     # or leaves (the key follows the group's membership)
     members = Digest::MD5.hexdigest(group.group_users.order(:user_id).pluck(:user_id).join(","))
@@ -76,7 +81,7 @@ class HelpfulContributionsController < ::ApplicationController
     now_counts = counts(ids, from, now)
     # the period before covers the same length of time: this month so far against the same number of days last
     # month, not the whole of it
-    old_counts = w[:compare] ? counts(ids, w[:before], w[:before] + (now - from)) : Hash.new { |h, k| h[k] = { solved: 0, likes: 0, recognised: 0 } }
+    old_counts = w[:compare] ? counts(ids, w[:before], w[:before_end]) : Hash.new { |h, k| h[k] = { solved: 0, likes: 0, recognised: 0 } }
     joined = group.group_users.where(user_id: ids).pluck(:user_id, :created_at).to_h
 
     rows = users.map do |u|
@@ -85,7 +90,7 @@ class HelpfulContributionsController < ::ApplicationController
       {
         id: u.id,
         username: u.username,
-        name: u.name,
+        name: SiteSetting.enable_names ? u.name : nil,
         avatar_template: u.avatar_template,
         title: u.title,
         trust_level: u.trust_level,
@@ -116,7 +121,9 @@ class HelpfulContributionsController < ::ApplicationController
   # what happens there
   def category_ids
     @category_ids ||= begin
-      top = Category.where(slug: CATEGORY_SLUGS, parent_category_id: nil, read_restricted: false).pluck(:id)
+      # the apps category follows the plugin's setting, like the rest of the plugin
+      slugs = CATEGORY_SLUGS + [SiteSetting.sideloaded_apps_category_slug]
+      top = Category.where(slug: slugs, parent_category_id: nil, read_restricted: false).pluck(:id)
       (top + Category.where(parent_category_id: top, read_restricted: false).pluck(:id)).uniq
     end
   end
@@ -135,8 +142,8 @@ class HelpfulContributionsController < ::ApplicationController
       SELECT p.user_id, COUNT(DISTINCT st.topic_id) AS n
       FROM discourse_solved_topic_answers ta
       JOIN discourse_solved_solved_topics st ON st.id = ta.solved_topic_id
-      JOIN posts p ON p.id = ta.answer_post_id AND p.deleted_at IS NULL
-      JOIN topics t ON t.id = st.topic_id AND t.deleted_at IS NULL AND t.visible
+      JOIN posts p ON p.id = ta.answer_post_id AND p.deleted_at IS NULL AND NOT p.hidden AND p.post_type = #{Post.types[:regular]}
+      JOIN topics t ON t.id = st.topic_id AND t.deleted_at IS NULL AND t.visible AND t.archetype = 'regular'
       WHERE p.user_id IN (:ids) AND p.user_id <> t.user_id
         AND t.category_id IN (:cats) AND ta.created_at >= :from AND ta.created_at < :to
       GROUP BY p.user_id
@@ -145,8 +152,8 @@ class HelpfulContributionsController < ::ApplicationController
     DB.query(<<~SQL, **bind).each { |r| out[r.user_id][:likes] = r.n }
       SELECT p.user_id, COUNT(*) AS n
       FROM post_actions pa
-      JOIN posts p ON p.id = pa.post_id AND p.deleted_at IS NULL AND NOT p.hidden
-      JOIN topics t ON t.id = p.topic_id AND t.deleted_at IS NULL AND t.visible
+      JOIN posts p ON p.id = pa.post_id AND p.deleted_at IS NULL AND NOT p.hidden AND p.post_type = #{Post.types[:regular]}
+      JOIN topics t ON t.id = p.topic_id AND t.deleted_at IS NULL AND t.visible AND t.archetype = 'regular'
       WHERE pa.post_action_type_id = #{PostActionType.types[:like]} AND pa.deleted_at IS NULL
         AND pa.user_id <> p.user_id AND p.user_id IN (:ids) AND t.category_id IN (:cats)
         AND pa.created_at >= :from AND pa.created_at < :to
