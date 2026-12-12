@@ -25,6 +25,18 @@ describe Jobs::MuditaStatusChanged do
     expect(Notification.where(user_id: [setter.id, bystander.id]).count).to eq(0)
   end
 
+  it "replaces an unread status notice for the same topic, and keeps one that was already read" do
+    described_class.new.execute(topic_id: topic.id, tag: "planned", actor_id: setter.id)
+    described_class.new.execute(topic_id: topic.id, tag: "under-consideration", actor_id: setter.id)
+    notes = Notification.where(user_id: follower.id, topic_id: topic.id)
+    expect(notes.count).to eq(1)
+    expect(JSON.parse(notes.first.data)["display_username"]).not_to eq("Status: Planned")
+
+    notes.update_all(read: true)
+    described_class.new.execute(topic_id: topic.id, tag: "planned", actor_id: setter.id)
+    expect(Notification.where(user_id: follower.id, topic_id: topic.id).count).to eq(2)
+  end
+
   it "does nothing for a tag that is not a status" do
     expect { described_class.new.execute(topic_id: topic.id, tag: "kompakt", actor_id: setter.id) }.not_to change {
       Notification.count

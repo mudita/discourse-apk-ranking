@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # Forum 2.0: one plain notification (no email of its own) to everyone watching or tracking a topic and to its voters
-# when the team sets a status on it. The person who set the status is left out.
+# when the team sets a status on it. The person who set the status is left out. A newer status replaces that member's
+# unread status notice for the same topic, so a status changed several times reads as one notice, not a pile.
 module Jobs
   class MuditaStatusChanged < ::Jobs::Base
     def execute(args)
@@ -17,6 +18,10 @@ module Jobs
       ids += DiscourseTopicVoting::Vote.where(topic_id: topic.id).pluck(:user_id) if defined?(DiscourseTopicVoting::Vote)
       ids = ids.uniq - [args[:actor_id]]
       data = { message: "mudita.status_changed", display_username: "Status: #{label}", topic_title: topic.title }.to_json
+      Notification
+        .where(user_id: ids, topic_id: topic.id, notification_type: Notification.types[:custom], read: false)
+        .where("data::jsonb @> ?", { message: "mudita.status_changed" }.to_json)
+        .delete_all
       User
         .where(id: ids)
         .human_users
