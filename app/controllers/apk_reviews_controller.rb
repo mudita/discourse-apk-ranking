@@ -5,28 +5,234 @@ require "digest"
 class ::ApkReviewsController < ::ApplicationController
   requires_plugin "discourse-apk-ranking"
 
-  before_action :ensure_logged_in, except: %i[index show]
+  before_action :ensure_logged_in, except: %i[index show catalog top]
+  before_action :ensure_checksum_access, only: :compute_checksum
+  before_action :rate_limit_outbound_probe, only: %i[compute_checksum track_download validate_link verify_now update release]
 
   def index
     page = params[:page].to_i
     per_page = 20
 
-    reviews =
-      ApkReview
-        .includes(:topic, :user)
-        .offset(page * per_page)
-        .limit(per_page)
+    # only apps whose topic this person may see: not deleted, listed, and not in a private category
+    visible = app_reviews(guardian, listed: true)
+    reviews = visible.includes(:topic, :user).offset(page * per_page).limit(per_page).to_a
+    # one query each for the topic fields, the ratings and the histories of the whole page, not one per app
+    # (review, 11 Dec 2026)
+    preload_topic_fields(reviews)
+    ids = reviews.map(&:topic_id)
+    ratings = community_ratings(ids)
+    versions = ApkVersion.where(topic_id: ids).newest_first.group_by(&:topic_id)
 
     render json: {
-      reviews: reviews.map { |r| ApkReviewSerializer.new(r, root: false).as_json },
-      total_count: ApkReview.count,
+      reviews: reviews.map { |r| ApkReviewSerializer.new(r, root: false, ratings: ratings, versions: versions).as_json },
+      total_count: visible.count,
     }
+  end
+
+  # Forum 2.0: every app in one response, for the Community Apps catalogue (list, search, sort and filters run in the browser).
+  def catalog
+    reviews = app_reviews(guardian, listed: true).includes(:user, :topic).to_a
+    preload_topic_fields(reviews)
+    ids = reviews.map(&:topic_id)
+    ratings = community_ratings(ids)
+    checks = ApkVerification.where(topic_id: ids).index_by(&:topic_id)
+    apps = reviews.map do |r|
+      t = r.topic
+      cf = t.custom_fields
+      v = checks[r.topic_id]
+      rating = ratings[r.topic_id]
+      {
+        topic_id: r.topic_id,
+        url: t.relative_url,
+        name: r.app_name,
+        category: r.app_category,
+        version: r.apk_version.to_s.sub(/\A[vV]/, ""),
+        username: r.user&.username,
+        author_rating: r.author_rating,
+        average: rating[:average],
+        plain_average: rating[:plain_average],
+        count: rating[:count],
+        excerpt: r.app_description.to_s.gsub(/\s+/, " ").strip[0, 180],
+        icon_url: cf["apk_icon_url"].presence,
+        developer: cf["apk_author_is_developer"] == "true",
+        made_for_kompakt: cf["apk_mmd_dedicated"] == "true",
+        verified: cf["apk_verified_by_mudita"] == "true",
+        verified_at: cf["apk_verified_at"].presence,
+        featured: cf["apk_featured"] == "true",
+        link_status: v ? v.availability_status : "unknown",
+        checked_at: v&.last_checked_at,
+        replies: [t.posts_count - 1, 0].max,
+        views: t.views,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        version_updated_at: r.version_updated_at, # the "Updated" label date, for pages that draw their own list
+        last_posted_at: t.last_posted_at,
+      }
+    end
+    render json: { apps: apps, categories: ApkReview.app_categories, total: apps.size }
+  end
+
+  # Forum 2.0: the developer (or staff) releases a new version in one step: version, what changed, optional new link.
+  # Updates the review, keeps the history, and adds one short reply so followers are told. No audit post.
+  # A new version bumps the topic: followers should see that something changed. The release also stamps
+  # version_updated_at for the "Updated" label. The author rating is never touched here, so a
+  # developer's review stays without one.
+  def release
+    review = ApkReview.find_by(topic_id: params[:topic_id])
+    return render json: { error: I18n.t("sideloaded_apps.errors.not_found") }, status: 404 unless review && review.topic && guardian.can_see?(review.topic)
+    unless current_user.id == review.user_id || current_user.staff?
+      return render json: { error: I18n.t("sideloaded_apps.release.only_author") }, status: 403
+    end
+    version = params[:version].to_s.strip.sub(/\A[vV]/, "")
+    changelog = params[:changelog].to_s.strip
+    link = params[:apk_link].to_s.strip.presence || review.apk_link
+    return render json: { errors: [I18n.t("sideloaded_apps.release.version_required")] }, status: 422 if version.blank?
+    return render json: { errors: [I18n.t("sideloaded_apps.release.changelog_required")] }, status: 422 if changelog.length < 3
+    unless ApkReview.download_link?(link)
+      return render json: { errors: [I18n.t("sideloaded_apps.release.link_invalid")] }, status: 422
+    end
+    link_changed = link != review.apk_link
+    # one release is one change: version history, the review, the cleared check and the announcement are written
+    # together or not at all. A release is a new file even under the same link, so the old checksum never
+    # carries over and the last link check no longer says "consistent" (review, 11 Dec 2026)
+    post_errors = nil
+    ActiveRecord::Base.transaction do
+      ApkVersion.start_history_for(review)
+      ApkVersion.create!(topic_id: review.topic_id, user_id: current_user.id, version: version, changelog: changelog, apk_link: link, released_at: Time.current)
+      cols = { apk_version: version, apk_link: link, updated_at: Time.current, version_updated_at: Time.current }
+      cols[:apk_checksum] = nil if review.has_attribute?(:apk_checksum)
+      review.update_columns(cols)
+      ApkVerification.where(topic_id: review.topic_id).update_all(
+        consistency_status: "unknown", consistency_description: "No checksum available", last_computed_checksum: nil,
+      )
+      # Forum 2.0: "Checked by Mudita" describes one version, so a new version clears it until the team checks again,
+      # and the change is written to the staff action log
+      clear_mudita_check(review.topic, "Version #{version}")
+      # The announcement is the author's own text in public, so it goes through core's checks like any reply:
+      # watched words, link limits for new members, rate limits, closed or archived topics, slow mode, silenced
+      # accounts. When core refuses it, nothing of the release is kept and the member reads core's reason
+      # (review, 11 Dec 2026).
+      creator = PostCreator.new(current_user, topic_id: review.topic_id, raw: I18n.t("sideloaded_apps.release.announcement", version: version, changelog: changelog).strip)
+      creator.create
+      if creator.errors.present?
+        post_errors = creator.errors.full_messages
+        raise ActiveRecord::Rollback
+      end
+    end
+    return render json: { errors: post_errors }, status: 422 if post_errors
+    refresh_verification_after_edit(review) if link_changed
+    render json: { review: ApkReviewSerializer.new(review.reload, root: false).as_json }
+  end
+
+  # ── Forum 2.0: the team's queue for Community Apps ──
+  # Everything that needs a moderator, in one place: apps waiting for approval, open reports,
+  # broken links, apps nobody has updated for six months, and possible duplicates.
+  def queue
+    raise Discourse::InvalidAccess unless ::DiscourseApkRanking.apps_team?(current_user)
+    category = Category.find_by(slug: SiteSetting.sideloaded_apps_category_slug)
+    pending = category ? ReviewableQueuedPost.pending.where(category_id: category.id).count : 0
+    # only apps this person can see: an app moved into a private category stays out
+    reviews = app_reviews(guardian).includes(:topic, :user).to_a
+    by_topic = reviews.index_by(&:topic_id)
+    app = ->(r) { r && { topic_id: r.topic_id, name: r.app_name, url: r.topic.relative_url, username: r.user&.username, version: r.apk_version.to_s.sub(/\A[vV]/, "") } }
+    reports = ApkReport.includes(:user).where(topic_id: by_topic.keys).open_first.limit(50).map do |rep|
+      { id: rep.id, kind: rep.kind, note: rep.note, status: rep.status, created_at: rep.created_at, reporter: rep.user&.username, app: app.call(by_topic[rep.topic_id]) }
+    end
+    broken = ApkVerification.where(topic_id: by_topic.keys, availability_status: "unavailable").map { |v| app.call(by_topic[v.topic_id]).merge(checked_at: v.last_checked_at) }
+    stale = reviews.select { |r| r.updated_at < 6.months.ago }.sort_by(&:updated_at).first(30).map { |r| app.call(r).merge(updated_at: r.updated_at) }
+    groups = reviews.group_by { |r| r.app_name.to_s.downcase.gsub(/[^a-z0-9]/, "") }.select { |k, v| k.present? && v.size > 1 }
+    duplicates = groups.values.map { |v| v.map { |r| app.call(r) } }
+    render json: {
+      pending: pending,
+      review_url: category ? "/review?category_id=#{category.id}&status=pending" : "/review",
+      reports: reports,
+      open_reports: ApkReport.where(topic_id: by_topic.keys, status: "open").count,
+      broken: broken,
+      stale: stale,
+      duplicates: duplicates,
+    }
+  end
+
+  def resolve_report
+    raise Discourse::InvalidAccess unless ::DiscourseApkRanking.apps_team?(current_user)
+    rep = ApkReport.find(params[:id])
+    # a report on an app this person can no longer see does not exist for them (review, 11 Dec 2026)
+    raise Discourse::NotFound unless rep.topic && guardian.can_see?(rep.topic)
+    reopen = ActiveModel::Type::Boolean.new.cast(params[:reopen])
+    rep.update!(status: reopen ? "open" : "done", resolved_by_id: current_user.id, resolved_at: Time.current)
+    render json: { success: true, status: rep.status }
+  end
+
+  # Forum 2.0: numbers for Mudita's product team, without counting by hand.
+  def insights
+    raise Discourse::InvalidAccess unless ::DiscourseApkRanking.apps_team?(current_user)
+    reviews = app_reviews(guardian).includes(:topic, :user).to_a
+    ratings = community_ratings(reviews.map(&:topic_id))
+    cf = TopicCustomField.where(topic_id: reviews.map(&:topic_id), name: %w[apk_mmd_dedicated apk_author_is_developer]).pluck(:topic_id, :name, :value).group_by(&:first)
+    flag = ->(r, n) { (cf[r.topic_id] || []).any? { |_, name, v| name == n && v == "true" } }
+    row = ->(r) { { topic_id: r.topic_id, name: r.app_name, url: r.topic.relative_url, username: r.user&.username, average: ratings[r.topic_id][:average], plain_average: ratings[r.topic_id][:plain_average], count: ratings[r.topic_id][:count], replies: [r.topic.posts_count - 1, 0].max, updated_at: r.updated_at } }
+    months = (0..11).map { |i| i.months.ago.beginning_of_month }.reverse
+    render json: {
+      totals: {
+        apps: reviews.size,
+        developers: reviews.select { |r| flag.call(r, "apk_author_is_developer") }.map(&:user_id).uniq.size,
+        ratings: ratings.values.sum { |x| x[:count] },
+        updated_90_days: reviews.count { |r| r.updated_at > 90.days.ago },
+      },
+      by_category: reviews.group_by(&:app_category).map { |k, v|
+        rated = v.select { |r| ratings[r.topic_id][:count] > 0 } # an app nobody rated is not a zero
+        { category: k, apps: v.size, rated: rated.size, average: rated.any? ? (rated.sum { |r| ratings[r.topic_id][:average] } / rated.size).round(1) : nil }
+      }.sort_by { |x| -x[:apps] },
+      new_by_month: months.map { |m| { month: m.strftime("%b %Y"), apps: reviews.count { |r| r.created_at >= m && r.created_at < m.next_month } } },
+      most_discussed: reviews.sort_by { |r| -r.topic.posts_count }.first(8).map(&row),
+      # InkApps candidates: well rated by enough people, made for the Kompakt, and still maintained. The 4.5 bar is
+      # on the plain average: the weighted score pulls every app towards the catalogue average, so few would pass it.
+      inkapps_candidates: reviews.select { |r| ratings[r.topic_id][:count] >= 5 && ratings[r.topic_id][:plain_average] >= 4.5 && flag.call(r, "apk_mmd_dedicated") && r.updated_at > 120.days.ago }
+                                 .sort_by { |r| [-ratings[r.topic_id][:average], -ratings[r.topic_id][:count]] }.first(12).map(&row),
+    }
+  end
+
+  # The team's marks on an app: checked by the Mudita team, featured on the Kompakt App Ranking page.
+  def mark
+    raise Discourse::InvalidAccess unless ::DiscourseApkRanking.marks_allowed?(current_user)
+    topic = Topic.find_by(id: params[:topic_id])
+    review = topic && ApkReview.find_by(topic_id: topic.id)
+    # only on an app page in Kompakt App Ranking, never on an unrelated topic, and only on an app this person
+    # can see, as in the other actions (review, 11 Dec 2026)
+    raise Discourse::NotFound unless review && guardian.can_see?(topic)
+    field = { "verified" => "apk_verified_by_mudita", "featured" => "apk_featured" }[params[:mark].to_s] or raise Discourse::InvalidParameters
+    value = params[:value].to_s == "true"
+    # "Checked by Mudita" is about one version: the page says which version the team member was looking at, and a
+    # page left open while the developer released a newer one must not mark that newer one
+    if field == "apk_verified_by_mudita" && value && ApkVersion.plain(params[:version]) != ApkVersion.plain(review.apk_version)
+      return render_json_error(I18n.t("sideloaded_apps.errors.version_changed", version: ApkVersion.plain(review.apk_version)), status: 409)
+    end
+    TopicCustomField.where(topic_id: topic.id, name: field).delete_all
+    TopicCustomField.create!(topic_id: topic.id, name: field, value: "true") if value
+    # Forum 2.0: remember when the team checked the app, so members see "Checked by Mudita" with the date
+    if field == "apk_verified_by_mudita"
+      TopicCustomField.where(topic_id: topic.id, name: "apk_verified_at").delete_all
+      TopicCustomField.create!(topic_id: topic.id, name: "apk_verified_at", value: Date.current.iso8601) if value
+    end
+    # Forum 2.0: every mark change goes to the staff action log (who, which app, which version)
+    StaffActionLogger.new(current_user).log_custom("apk_mark_#{params[:mark]}", topic_id: topic.id, details: "#{value ? 'set' : 'removed'} on #{review.app_name} #{review.apk_version}")
+    render json: { success: true, mark: params[:mark], value: value }
+  end
+
+  # /sideloaded-apps/top: the top five by community rating, in the same order as the apps list sorted by rating:
+  # weighted score first, then the number of ratings.
+  def top
+    # only apps this person may see, as in index and catalog
+    reviews = app_reviews(guardian, listed: true).to_a
+    ratings = community_ratings(reviews.map(&:topic_id))
+    best = reviews.sort_by { |r| [-ratings[r.topic_id][:average], -ratings[r.topic_id][:count]] }.first(5)
+    render json: { apps: best.map { |r| { topic_id: r.topic_id, name: r.app_name, average: ratings[r.topic_id][:average], plain_average: ratings[r.topic_id][:plain_average], count: ratings[r.topic_id][:count] } } }
   end
 
   def show
     review = ApkReview.find_by(topic_id: params[:id])
 
-    if review
+    if review && review.topic && guardian.can_see?(review.topic)
       render json: { review: ApkReviewSerializer.new(review, root: false).as_json }
     else
       render json: { error: "Review not found" }, status: 404
@@ -36,12 +242,13 @@ class ::ApkReviewsController < ::ApplicationController
   def create
     topic = Topic.find_by(id: params[:topic_id])
 
-    unless topic
+    # a topic this person cannot see does not exist for them
+    unless topic && guardian.can_see?(topic)
       return render json: { error: "Topic not found" }, status: 404
     end
 
     unless topic.category&.slug == SiteSetting.sideloaded_apps_category_slug
-      return render json: { error: "Topic must be in the Community Apps Ranking category" }, status: 422
+      return render json: { error: "Topic must be in the Kompakt App Ranking category" }, status: 422
     end
 
     unless current_user.id == topic.user_id || current_user.staff?
@@ -72,6 +279,9 @@ class ::ApkReviewsController < ::ApplicationController
       return render json: { error: "Review not found" }, status: 404
     end
 
+    # an author who cannot see the topic (it moved somewhere private) cannot change it either
+    return render json: { error: "Review not found" }, status: 404 unless review.topic && guardian.can_see?(review.topic)
+
     unless current_user.id == review.user_id || current_user.staff?
       return render json: { error: "You can only update your own review" }, status: 403
     end
@@ -86,14 +296,32 @@ class ::ApkReviewsController < ::ApplicationController
 
     attrs = review_params
     attrs = attrs.except(:author_rating) if review.author_is_developer?
+    # a version changed in the edit form goes into the history too, so the history and the download button
+    # name the same current version (review, 11 Dec 2026); the first row is written before the review changes
+    new_version_number = ApkVersion.plain(attrs[:apk_version]).present? && ApkVersion.plain(attrs[:apk_version]) != ApkVersion.plain(review.apk_version)
+    ApkVersion.start_history_for(review) if new_version_number
 
     if review.update(attrs)
-      if review.saved_change_to_apk_version? || review.saved_change_to_apk_checksum?
-        review.update_column(:version_updated_at, Time.current)
+      if new_version_number
+        ApkVersion.create!(topic_id: review.topic_id, user_id: current_user.id, version: ApkVersion.plain(review.apk_version),
+                           apk_link: review.apk_link, apk_checksum: review.apk_checksum, released_at: Time.current)
+      end
+      # a new version or file: dated for the "Updated" label, and it bumps the topic so followers see it. Any other
+      # edit does not bump the topic.
+      new_version = review.saved_change_to_apk_version? || review.saved_change_to_apk_checksum?
+      review.update_column(:version_updated_at, Time.current) if new_version
+      # a new version or download through the edit form clears "Checked by Mudita" too, as a release does, and the old
+      # file's checksum goes with the old link
+      link_changed = old_attrs["apk_link"] != review.apk_link
+      if link_changed || new_version
+        if link_changed && review.has_attribute?(:apk_checksum) && review.apk_checksum == old_attrs["apk_checksum"]
+          review.update_column(:apk_checksum, nil)
+        end
+        clear_mudita_check(review.topic, "Edited version or download")
       end
       update_topic_icon_url(review.topic, icon_url_param)
       update_topic_mmd_dedicated(review.topic, mmd_dedicated_param)
-      create_edit_audit_post(review, old_attrs)
+      create_edit_audit_post(review, old_attrs, bump: new_version)
       protect_screenshot_uploads(review)
 
       # When APK link changes, re-verify and update the verification record
@@ -112,7 +340,7 @@ class ::ApkReviewsController < ::ApplicationController
 
   def track_download
     review = ApkReview.find_by(topic_id: params[:topic_id])
-    return render json: { error: "Review not found" }, status: 404 unless review
+    return render json: { error: "Review not found" }, status: 404 unless review && review.topic && guardian.can_see?(review.topic)
     return render json: { error: "No APK link" }, status: 422 if review.apk_link.blank?
 
     uri = URI.parse(review.apk_link)
@@ -182,7 +410,7 @@ class ::ApkReviewsController < ::ApplicationController
     render json: { valid: false, reason: I18n.t("js.sideloaded_apps.link_validation.unreachable", message: e.message) }
   end
 
-  MAX_DOWNLOAD_SIZE = 500.megabytes
+  MAX_DOWNLOAD_SIZE = 200.megabytes
   DOWNLOAD_TIMEOUT = 60
 
   def compute_checksum
@@ -236,7 +464,7 @@ class ::ApkReviewsController < ::ApplicationController
 
   def rate
     topic = Topic.find_by(id: params[:topic_id])
-    return render json: { error: "Topic not found" }, status: 404 unless topic
+    return render json: { error: "Topic not found" }, status: 404 unless topic && guardian.can_see?(topic)
     return render json: { error: "Not in sideloaded apps category" }, status: 422 unless topic.category&.slug == SiteSetting.sideloaded_apps_category_slug
 
     unless ApkReview.exists?(topic_id: topic.id)
@@ -263,7 +491,7 @@ class ::ApkReviewsController < ::ApplicationController
 
   def verify_now
     review = ApkReview.find_by(topic_id: params[:topic_id])
-    return render json: { error: "Review not found" }, status: 404 unless review
+    return render json: { error: "Review not found" }, status: 404 unless review && review.topic && guardian.can_see?(review.topic)
     return render json: { error: "No link to verify" }, status: 422 if review.apk_link.blank?
 
     uri = URI.parse(review.apk_link)
@@ -292,10 +520,12 @@ class ::ApkReviewsController < ::ApplicationController
 
     if verification.link_type == "webpage"
       verification.consistency_status = "unknown"
-      verification.consistency_description = "Webpage link — checksum not applicable"
+      verification.consistency_description = "Webpage link: no checksum to compare"
       verification.last_computed_checksum = nil
     elsif verification.availability_status == "available" && review.apk_checksum.present?
       checksum_result = compute_checksum_for(review.apk_link, review.apk_checksum)
+      # another file under the same link is not the file the team checked
+      clear_mudita_check(review.topic, "The file under the download link changed") if ::DiscourseApkRanking.file_changed?(checksum_result)
       verification.consistency_status = checksum_result[:status]
       verification.consistency_description = checksum_result[:description]
       verification.last_computed_checksum = checksum_result[:checksum]
@@ -304,7 +534,7 @@ class ::ApkReviewsController < ::ApplicationController
       verification.consistency_description = "No checksum available"
     else
       verification.consistency_status = "unknown"
-      verification.consistency_description = "Cannot verify — link is unavailable"
+      verification.consistency_description = "Cannot check: the link is unavailable"
     end
 
     verification.last_checked_at = Time.current
@@ -328,7 +558,7 @@ class ::ApkReviewsController < ::ApplicationController
 
   def report_outdated
     review = ApkReview.find_by(topic_id: params[:topic_id])
-    return render json: { error: I18n.t("sideloaded_apps.errors.not_found") }, status: 404 unless review
+    return render json: { error: I18n.t("sideloaded_apps.errors.not_found") }, status: 404 unless review && review.topic && guardian.can_see?(review.topic)
     return render json: { error: I18n.t("sideloaded_apps.errors.not_in_category") }, status: 422 unless review.topic&.category&.slug == SiteSetting.sideloaded_apps_category_slug
     return render json: { error: I18n.t("sideloaded_apps.report_outdated.cannot_report_own") }, status: 422 if review.user_id == current_user.id
 
@@ -355,20 +585,41 @@ class ::ApkReviewsController < ::ApplicationController
 
     usernames = [author.username]
     usernames += Group[:moderators].human_users.pluck(:username) if Group[:moderators]
+    # Forum 2.0: the Community Apps moderators get it too
+    usernames += ::DiscourseApkRanking.apps_moderator_usernames
     usernames = usernames.uniq - [current_user.username]
 
     return render json: { error: I18n.t("sideloaded_apps.report_outdated.no_recipients") }, status: 422 if usernames.empty?
 
-    PostCreator.create!(
-      current_user,
-      title: I18n.t("sideloaded_apps.report_outdated.pm_title", app_name: app_name),
-      raw: raw,
-      archetype: Archetype.private_message,
-      target_usernames: usernames.join(","),
-      skip_validations: true,
-    )
+    # One open report per member and app, and 5 reports an hour (review, 11 Dec 2026)
+    if ApkReport.exists?(topic_id: review.topic_id, user_id: current_user.id, status: "open")
+      return render json: { error: I18n.t("sideloaded_apps.report_outdated.already_reported") }, status: 422
+    end
+    RateLimiter.new(current_user, "apk_report", 5, 1.hour).performed!
 
-    render json: { success: true }
+    # Forum 2.0: the report is kept as a list item with a status, for the team's queue
+    ApkReport.create!(topic_id: review.topic_id, user_id: current_user.id, kind: "outdated", note: user_note)
+
+    # The message to the author and the moderators is the reporter's own private message, so core decides
+    # whether this member may send it (trust level, daily limits, watched words). When core says no, the
+    # report still stands in the queue and no message goes out.
+    message_sent =
+      begin
+        creator =
+          PostCreator.new(
+            current_user,
+            title: I18n.t("sideloaded_apps.report_outdated.pm_title", app_name: app_name),
+            raw: raw,
+            archetype: Archetype.private_message,
+            target_usernames: usernames.join(","),
+          )
+        creator.create
+        creator.errors.blank?
+      rescue RateLimiter::LimitExceeded
+        false
+      end
+
+    render json: { success: true, message_sent: message_sent }
   end
 
   def update_inkapps
@@ -398,6 +649,59 @@ class ::ApkReviewsController < ::ApplicationController
 
   private
 
+  def app_reviews(guardian, listed: false)
+    category = ::DiscourseApkRanking.apps_category
+    return ApkReview.none unless category
+
+    topics = Topic.secured(guardian).where(category_id: category.id, archetype: Archetype.default, deleted_at: nil)
+    topics = topics.where(visible: true) if listed
+    ApkReview.where(topic_id: topics.select(:id))
+  end
+
+  # the topic custom fields the lists read, loaded for all apps in one query
+  LIST_TOPIC_FIELDS = %w[apk_icon_url apk_inkapps_url apk_author_is_developer apk_mmd_dedicated apk_verified_by_mudita apk_verified_at apk_featured].freeze
+
+  def preload_topic_fields(reviews)
+    Topic.preload_custom_fields(reviews.filter_map(&:topic), LIST_TOPIC_FIELDS)
+  end
+
+  def clear_mudita_check(topic, reason)
+    ::DiscourseApkRanking.clear_mudita_check(topic, reason, current_user)
+  end
+
+  # One ratings calculation for every endpoint: the query the apps list shows and sorts by.
+  # :average is the weighted score, :plain_average the plain mean; an app nobody rated gets zeros.
+  NO_RATINGS = { average: 0.0, plain_average: 0.0, count: 0 }.freeze
+
+  def community_ratings(topic_ids)
+    Hash.new(NO_RATINGS).merge!(ApkReview.community_stats_for(topic_ids))
+  end
+
+  # For an existing app only its author, the Kompakt App Ranking team or staff may. A new submission has no topic
+  # yet, so the form cannot name one: there the gate is whether this person may post an app at all, and the
+  # checksum limit below (5 per 10 minutes) bounds the downloads (review, 11 Dec 2026).
+  def ensure_checksum_access
+    if params[:topic_id].blank?
+      category = ::DiscourseApkRanking.apps_category
+      return if category && guardian.can_create_topic_on_category?(category)
+      return render json: { error: I18n.t("sideloaded_apps.checksum.only_posters") }, status: :forbidden
+    end
+    review = ApkReview.find_by(topic_id: params[:topic_id])
+    unless review && (review.user_id == current_user.id || current_user.staff? || ::DiscourseApkRanking.apps_team?(current_user))
+      render json: { error: I18n.t("sideloaded_apps.checksum.only_app_people") }, status: :forbidden
+    end
+  end
+
+  # requests per 10 minutes, per user and (doubled) per IP; the checksum downloads a whole APK, so it is the tightest.
+  # Over the limit core answers: 429 with Retry-After and its own message (review, 11 Dec 2026).
+  PROBE_LIMITS = { "compute_checksum" => 5, "validate_link" => 30, "track_download" => 60, "verify_now" => 20, "update" => 20, "release" => 20 }.freeze
+
+  def rate_limit_outbound_probe
+    max = PROBE_LIMITS.fetch(action_name, 20)
+    RateLimiter.new(current_user, "apk_probe_#{action_name}", max, 10.minutes).performed!
+    RateLimiter.new(nil, "apk_probe_#{action_name}_ip_#{request.remote_ip}", max * 2, 10.minutes).performed!
+  end
+
   def compute_checksum_for(url, original_checksum)
     sha256 = Digest::SHA256.new
     max_size = SiteSetting.sideloaded_apps_max_apk_file_size_mb.megabytes
@@ -420,10 +724,10 @@ class ::ApkReviewsController < ::ApplicationController
     end
 
     computed = sha256.hexdigest
-    if computed == original_checksum
+    if computed == original_checksum.to_s.strip.downcase
       { status: "consistent", description: "Checksum matches (SHA-256: #{computed[0..11]}...)", checksum: computed }
     else
-      { status: "inconsistent", description: "Checksum mismatch — file may have been modified", checksum: computed }
+      { status: "inconsistent", description: "Checksum differs: the file may have changed", checksum: computed }
     end
   rescue => e
     { status: "inconsistent", description: "Verification error: #{e.message}", checksum: nil }
@@ -489,10 +793,12 @@ class ::ApkReviewsController < ::ApplicationController
 
     if verification.link_type == "webpage"
       verification.consistency_status = "unknown"
-      verification.consistency_description = "Webpage link — checksum not applicable"
+      verification.consistency_description = "Webpage link: no checksum to compare"
       verification.last_computed_checksum = nil
     elsif verification.availability_status == "available" && review.apk_checksum.present?
       checksum_result = compute_checksum_for(review.apk_link, review.apk_checksum)
+      # another file under the same link is not the file the team checked
+      clear_mudita_check(review.topic, "The file under the download link changed") if ::DiscourseApkRanking.file_changed?(checksum_result)
       verification.consistency_status = checksum_result[:status]
       verification.consistency_description = checksum_result[:description]
       verification.last_computed_checksum = checksum_result[:checksum]
@@ -501,7 +807,7 @@ class ::ApkReviewsController < ::ApplicationController
       verification.consistency_description = "No checksum available"
     else
       verification.consistency_status = "unknown"
-      verification.consistency_description = "Cannot verify — link is unavailable"
+      verification.consistency_description = "Cannot check: the link is unavailable"
     end
 
     verification.last_checked_at = Time.current
@@ -537,7 +843,7 @@ class ::ApkReviewsController < ::ApplicationController
     "apk_checksum" => "Checksum",
   }.freeze
 
-  def create_edit_audit_post(review, old_attrs)
+  def create_edit_audit_post(review, old_attrs, bump: false)
     changes = []
     FIELD_LABELS.each do |field, label|
       old_val = old_attrs[field].to_s
@@ -566,7 +872,7 @@ class ::ApkReviewsController < ::ApplicationController
         topic_id: review.topic_id,
         raw: raw,
         skip_validations: true,
-        no_bump: true,
+        no_bump: !bump,
       )
 
     post.custom_fields["apk_audit_raw"] = canonical

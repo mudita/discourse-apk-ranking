@@ -62,7 +62,7 @@ describe "Community Apps", type: :system do
 
     visit("/c/#{category.slug}/#{category.id}")
 
-    expect(page).to have_css("#{row(faq)} .sideloaded-no-rating", text: "—")
+    expect(page).to have_css("#{row(faq)} .sideloaded-no-rating", text: "-")
   end
 
   it "filters the list with the Tools category pill" do
@@ -180,6 +180,38 @@ describe "Community Apps", type: :system do
     expect(page).to have_no_css("#{row(plain)} .sideloaded-inkapps-badge")
   end
 
+  context "with the compact list layout on" do
+    before { SiteSetting.sideloaded_apps_compact_list_layout = true }
+
+    it "puts the category and the badges in the title cell and adds no badge columns" do
+      dev_app = app_topic("Dev App", app_category: "tools")
+      dev_app.custom_fields["apk_author_is_developer"] = "true"
+      dev_app.custom_fields["apk_mmd_dedicated"] = "true"
+      dev_app.save_custom_fields
+
+      visit("/c/#{category.slug}/#{category.id}")
+
+      expect(page).to have_css("#{row(dev_app)} .main-link .sideloaded-app-category-badge", text: "Tools")
+      expect(page).to have_css("#{row(dev_app)} .main-link .sideloaded-mmd-badge")
+      expect(page).to have_css("#{row(dev_app)} .main-link .sideloaded-dev-badge")
+      expect(page).to have_no_css("td.sideloaded-col")
+    end
+
+    it "links apps marked as available in InkApps from the title cell" do
+      marked = app_topic("Marked App")
+      marked.custom_fields["apk_inkapps_url"] = INKAPPS_URL
+      marked.save_custom_fields
+      plain = app_topic("Plain App")
+
+      visit("/c/#{category.slug}/#{category.id}")
+
+      expect(page).to have_css(
+        "#{row(marked)} a.sideloaded-inkapps-badge[href='#{INKAPPS_URL}']",
+      )
+      expect(page).to have_no_css("#{row(plain)} .sideloaded-inkapps-badge")
+    end
+  end
+
   it "lets Mudita staff mark an app from its review and keeps the field from members" do
     app = app_topic("Staff Marked App")
     sign_in(user)
@@ -201,6 +233,39 @@ describe "Community Apps", type: :system do
 
     expect(page).to have_no_css(".sideloaded-review-display__header .sideloaded-inkapps-badge")
     expect(app.reload.custom_fields["apk_inkapps_url"]).to be_nil
+  end
+
+  it "shows the version history and the team's buttons with their texts" do
+    app = app_topic("History App")
+    sign_in(Fabricate(:admin))
+
+    visit(app.relative_url)
+
+    expect(page).to have_css(".sideloaded-review-display__versions h4", text: "What changed")
+    expect(page).to have_css(".sideloaded-review-display__version-list li em", text: "Current")
+    expect(page).to have_css(".sideloaded-review-display__team", text: "For the team")
+    expect(page).to have_button("Mark as checked by Mudita")
+    expect(page).to have_button("Release a new version")
+    expect(page).to have_no_content("[en.")
+
+    click_button("Mark as checked by Mudita")
+    expect(page).to have_button("Remove \"Checked by Mudita\"")
+    expect(app.reload.custom_fields["apk_verified_by_mudita"]).to eq("true")
+  end
+
+  it "links the install help topic by id, and not at all while the setting is 0" do
+    app = app_topic("Linked App")
+    help = Fabricate(:topic, title: "How to install apps on your Kompakt")
+    Fabricate(:post, topic: help)
+
+    visit(app.relative_url)
+    expect(page).to have_css(".sideloaded-review-display__source")
+    expect(page).to have_no_css(".sideloaded-review-display__source a")
+
+    SiteSetting.sideloaded_apps_install_help_topic_id = help.id
+    visit(app.relative_url)
+    find(".sideloaded-review-display__source a[href='/t/#{help.id}']").click
+    expect(page).to have_css("h1", text: "How to install apps on your Kompakt")
   end
 
   it "labels recently updated apps until the label window passes" do

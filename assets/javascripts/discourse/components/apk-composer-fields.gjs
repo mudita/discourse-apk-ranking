@@ -514,7 +514,7 @@ export default class ApkComposerFields extends Component {
       this.model.set("title", `${name} review by ${authorName}`);
     }
 
-    const parts = [`**${name || "App"}** — Community App Review`];
+    const parts = [`**${name || "App"}**: app review`];
     if (version) {
       parts.push(`Version: ${version}`);
     }
@@ -787,22 +787,8 @@ export default class ApkComposerFields extends Component {
         {{/if}}
       </div>
 
-      <div class="sideloaded-form__field sideloaded-form__field--checkbox">
-        <label>
-          <input
-            type="checkbox"
-            checked={{this.authorIsDeveloper}}
-            {{on "change" this.toggleAuthorIsDeveloper}}
-          />
-          {{i18n "sideloaded_apps.form.author_is_developer"}}
-        </label>
-      </div>
-
-      {{#if this.authorIsDeveloper}}
-        <p class="sideloaded-form__help sideloaded-form__help--developer">
-          {{i18n "sideloaded_apps.form.developer_no_rating"}}
-        </p>
-      {{else}}
+      {{! the rating sits above the developer tick box; a developer gets no rating field }}
+      {{#unless this.authorIsDeveloper}}
         <div
           class="sideloaded-form__field
             {{if this.fieldErrors.authorRating '--has-error'}}"
@@ -822,6 +808,23 @@ export default class ApkComposerFields extends Component {
             >{{this.fieldErrors.authorRating}}</span>
           {{/if}}
         </div>
+      {{/unless}}
+
+      <div class="sideloaded-form__field sideloaded-form__field--checkbox">
+        <label>
+          <input
+            type="checkbox"
+            checked={{this.authorIsDeveloper}}
+            {{on "change" this.toggleAuthorIsDeveloper}}
+          />
+          {{i18n "sideloaded_apps.form.author_is_developer"}}
+        </label>
+      </div>
+
+      {{#if this.authorIsDeveloper}}
+        <p class="sideloaded-form__help sideloaded-form__help--developer">
+          {{i18n "sideloaded_apps.form.developer_no_rating"}}
+        </p>
       {{/if}}
 
       <div class="sideloaded-form__field sideloaded-form__field--checkbox">

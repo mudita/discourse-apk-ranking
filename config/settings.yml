@@ -2,11 +2,37 @@ plugins:
   sideloaded_apps_ranking_enabled:
     default: true
     client: true
-    description: "Enable the Community Apps Ranking plugin"
+    description: "Enable the Kompakt App Ranking plugin"
   sideloaded_apps_category_slug:
     default: "sideloaded-apps-ranking"
     client: true
-    description: "Slug of the category used for the Community Apps Ranking (must match the category you create)"
+    description: "Slug of the category used for the Kompakt App Ranking (must match the category you create)"
+  helpful_contributions_enabled:
+    default: false
+    client: true
+    description: "Show Helpful contributions, the opt-in leaderboard of members who chose to take part (page /helpful-contributions, a switch in Settings, a sidebar link)."
+  mudita_status_notifications_enabled:
+    default: false
+    description: "When the team sets a status tag on a topic, send one notification to its voters and to members watching or tracking it."
+  mudita_private_profile_numbers_enabled:
+    default: false
+    description: "Show read time, days visited, topics viewed, posts read, last seen, profile views and invited by only to the member, staff and the marks group."
+  helpful_contributions_group:
+    default: "leaderboard"
+    description: "Self-join group whose members appear on Helpful contributions. Members join and leave it with the switch in Settings."
+  sideloaded_apps_marks_group:
+    default: "MuditaTeam"
+    client: true
+    description: "Group whose members (with admins) may set Checked by Mudita and Team pick on apps. Moderators who are not in it cannot."
+  sideloaded_apps_compact_list_layout:
+    default: false
+    client: true
+    description: "App list: show the category, the icon and the badges inside the title cell. Off keeps a separate column for each (the default layout)."
+  sideloaded_apps_install_help_topic_id:
+    default: 0
+    min: 0
+    client: true
+    description: "Id of the topic that explains how to install an app on the Kompakt. App pages link to it by id, so the link survives a new title. 0 hides the link."
   sideloaded_apps_ranking_confidence_votes:
     default: 5
     min: 0

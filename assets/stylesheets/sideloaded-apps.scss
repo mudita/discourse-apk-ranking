@@ -258,7 +258,7 @@ $apk-categories:
 
 @each $cat in $apk-categories {
   body.apk-filter--#{$cat} {
-    .topic-list-item:not([data-apk-category="#{$cat}"]):not(.pinned) {
+    .topic-list-item:not(.apk-category--#{$cat}):not(.pinned) {
       display: none;
     }
   }
@@ -622,7 +622,13 @@ body.sideloaded-composer-active #reply-control .composer-action-title {
   }
 
   &__category-badge {
+    display: inline-block;
+    padding: 3px 12px;
+    border-radius: 12px;
+    background: rgba($sl-primary, 0.1);
+    color: $sl-primary;
     font-size: 0.8em;
+    font-weight: 500;
   }
 
   &__header-actions {
@@ -657,7 +663,7 @@ body.sideloaded-composer-active #reply-control .composer-action-title {
   &__value {
     font-size: 1em;
     font-weight: 500;
-    color: #333;
+    color: var(--primary-high);
   }
 
   &__avg-rating {
@@ -722,7 +728,7 @@ body.sideloaded-composer-active #reply-control .composer-action-title {
   &__download-meta-value {
     font-size: 0.9em;
     font-weight: 500;
-    color: #333;
+    color: var(--primary-high);
   }
 
   &__checksum {
@@ -748,7 +754,7 @@ body.sideloaded-composer-active #reply-control .composer-action-title {
     h4 {
       margin: 0 0 12px;
       font-size: 1em;
-      color: #333;
+      color: var(--primary-high);
     }
   }
 
@@ -1062,6 +1068,55 @@ body.sideloaded-composer-active #reply-control .composer-action-title {
   margin-right: 6px;
 }
 
+// Compact list layout (sideloaded_apps_compact_list_layout): the InkApps mark sits in the title cell, next to
+// the category pill, sized like the other inline badges there, smaller than the 32px tile of the column layout.
+:where(body.sideloaded-compact-list) .topic-list-item .sideloaded-inkapps-badge {
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border-radius: 4px;
+
+  .sideloaded-inkapps-badge__icon {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+:where(body.sideloaded-compact-list) .sideloaded-app-category-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  margin-right: 6px;
+  border-radius: 10px;
+  background: rgba($sl-primary, 0.1);
+  color: $sl-primary;
+  font-size: 0.75em;
+  font-weight: 500;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+// Column layout: the same 130x25 tag shape the theme gives forum tags.
+:where(body:not(.sideloaded-compact-list)) .sideloaded-app-category-badge {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 130px;
+  height: 25px;
+  padding: 0 8px;
+  margin-right: 6px;
+  border-radius: 4px;
+  background: rgba($sl-primary, 0.1);
+  color: $sl-primary;
+  font-size: 0.75em;
+  font-weight: 500;
+  line-height: 25px;
+  text-align: center;
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+// the "Updated" label: a small inline mark after the title, no layout of its own
 .sideloaded-updated-badge {
   display: inline-block;
   padding: 2px 10px;
@@ -1075,37 +1130,16 @@ body.sideloaded-composer-active #reply-control .composer-action-title {
   white-space: nowrap;
 }
 
-// Same 130x25 tag shape the theme gives forum tags.
-.sideloaded-app-category-badge,
-.sideloaded-review-display__category-badge {
-  display: inline-block;
-  box-sizing: border-box;
-  width: 130px;
-  height: 25px;
-  padding: 0 8px;
-  border-radius: 4px;
-  background: rgba($sl-primary, 0.1);
-  color: $sl-primary;
-  font-weight: 500;
-  line-height: 25px;
-  text-align: center;
-  vertical-align: middle;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.sideloaded-app-category-badge {
-  margin-right: 6px;
-  font-size: 0.75em;
-}
-
 .sideloaded-rating-column {
   white-space: nowrap;
   text-align: center;
   min-width: 80px;
 }
 
+// ── Column layout of the app list (the default; review, 11 Dec 2026) ──
+// With sideloaded_apps_compact_list_layout on, the body carries .sideloaded-compact-list and the desktop grid
+// below does not apply; the mobile rules only match markup the column layout renders. :where() keeps every
+// selector at the weight it had before the setting existed.
 .sideloaded-mobile-badges {
   display: flex;
   flex-wrap: wrap;
@@ -1132,7 +1166,7 @@ body.sideloaded-composer-active #reply-control .composer-action-title {
     }
   }
 
-  // Narrowest width that still fits the longest label, "Health & Fitness".
+  // Narrowest width that still fits the longest label, "Health and fitness".
   .sideloaded-app-category-badge {
     width: 118px;
     height: 22px;
@@ -1213,7 +1247,7 @@ html.mobile-view
 
 // Desktop listing grid. The title column takes what is left, 590px at the
 // 1260px layout width.
-body.sideloaded-apps-category .topic-list {
+body.sideloaded-apps-category:where(:not(.sideloaded-compact-list)) .topic-list {
   // The theme hides the forum category column by position (nth-child(2)) on
   // category pages, which hits the app icon once the columns shift.
   th.sideloaded-col--icon,
@@ -1335,7 +1369,7 @@ body.sideloaded-apps-category .topic-list {
 
   &__value {
     font-weight: 600;
-    color: #333;
+    color: var(--primary-high);
 
     .no-ratings & {
       font-weight: 400;
